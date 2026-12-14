@@ -1,0 +1,25 @@
+[Unit]
+Description=AgentDeck Relay
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=agentdeck-relay
+StateDirectoryMode=0700
+WorkingDirectory=/opt/agentdeck
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=8787
+Environment=DATA_DIR=/var/lib/agentdeck-relay
+EnvironmentFile=-/etc/agentdeck/relay.env
+ExecStart=/usr/bin/node /opt/agentdeck/relay.mjs
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

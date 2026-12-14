@@ -1,0 +1,14 @@
+# AgentDeck relay: HTTP vhost for ACME + redirect to the relay HTTPS port.
+# Replace relay.example.com with your domain.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name relay.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type text/plain;
+    }
+
+    location / { return 301 https://relay.example.com:8444$request_uri; }
+}

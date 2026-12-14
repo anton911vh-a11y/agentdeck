@@ -1,0 +1,599 @@
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import type { AddressInfo } from "node:net";
+import type { AuthResponse, HostSummary, PairingClaimResponse, PairingCode, TaskInfo, TunnelFrame } from "../../protocol/src/index.ts";
+import { Notifier } from "../src/notify.ts";
+import { createRelayServer, type RelayOptions } from "../src/server.ts";
+
+const loginData = { email: "OWNER@example.com", password: "example password", displayName: "Owner" };
+const agent = { id: "dsh", name: "DSH", kind: "acp", capabilities: { acp: true, webUi: true }, status: "running" };
+const meta = { name: "Test Mac", platform: "darwin-arm64", version: "1.0.0", agents: [agent] };
+const cleanup: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const dispose of cleanup.splice(0).reverse()) await dispose();
+});
+
+async function setup(options: Partial<RelayOptions> = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "agentdeck-relay-test-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const relay = await createRelayServer({ port: 0, dataDir: dir, ...options });
+  cleanup.push(relay.close);
+  const api = (path: string, method = "GET", data?: unknown, token?: string, headers?: Record<string, string>) =>
+    fetch(relay.url + path, {
+      method, redirect: "manual", body: data === undefined ? undefined : JSON.stringify(data),
+      headers: { ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(token ? { Authorization: "Bearer " + token } : {}), ...headers },
+    });
+  const register = async (data = loginData) => {
+    const response = await api("/v1/auth/register", "POST", data);
+    expect(response.status).toBe(201);
+    return { ...(await body<AuthResponse>(response)), cookie: sessionCookie(response), cookieHeader: response.headers.get("set-cookie")! };
+  };
+  const makeCode = async (token: string) => {
+    const response = await api("/v1/pairing/codes", "POST", undefined, token);
+    expect(response.status).toBe(201);
+    return body<PairingCode>(response);
+  };
+  const claim = (code: string) => api("/v1/pairing/claim", "POST", { code, host: meta });
+  const pair = async (token: string) => {
+    const response = await claim((await makeCode(token)).code);
+    expect(response.status).toBe(200);
+    return body<PairingClaimResponse>(response);
+  };
+  return { relay, dir, api, register, makeCode, claim, pair };
+}
+
+type Setup = Awaited<ReturnType<typeof setup>>;
+const body = <T>(res: Response) => res.json() as Promise<T>;
+const sessionCookie = (res: Response) => res.headers.get("set-cookie")!.split(";")[0];
+const authorization = (accessToken: string) => ({ Authorization: "Bearer " + accessToken });
+
+function connect(env: Setup, path: string, headers: Record<string, string>, protocols?: string[]) {
+  const ws = new WebSocket(env.relay.url.replace(/^http/, "ws") + path, protocols, { headers });
+  ws.on("error", () => {});
+  cleanup.push(async () => {
+    if (ws.readyState === WebSocket.CLOSED) return;
+    const closed = new Promise<void>(resolve => ws.once("close", () => resolve()));
+    ws.terminate();
+    await closed;
+  });
+  return ws;
+}
+
+function rejectedUpgrade(env: Setup, path: string, headers: Record<string, string>) {
+  return new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
+    const url = env.relay.url.replace(/^http/, "ws") + path;
+    const ws = new WebSocket(url, { headers });
+    ws.once("error", reject);
+    ws.once("open", () => {
+      ws.terminate();
+      reject(new Error("Unexpected upgrade"));
+    });
+    ws.once("unexpected-response", (_request, response) => {
+      let text = "";
+      response.setEncoding("utf8");
+      response.on("data", chunk => { text += chunk; });
+      response.once("end", () => {
+        ws.off("error", reject);
+        ws.on("error", () => {});
+        ws.terminate();
+        resolve({ status: response.statusCode, text });
+      });
+      response.once("error", reject);
+    });
+  });
+}
+
+function tunnelHeaders(host: PairingClaimResponse) {
+  return { ...authorization(host.hostToken), "X-AgentDeck-Host-Id": host.hostId, "X-AgentDeck-Version": "1" };
+}
+
+async function fakeHost(env: Setup, host: PairingClaimResponse,
+  handle: (frame: TunnelFrame, send: (frame: TunnelFrame) => void) => void = () => {}) {
+  const ws = connect(env, "/v1/tunnel", tunnelHeaders(host));
+  const send = (frame: TunnelFrame) => ws.send(JSON.stringify(frame));
+  const hello = new Promise<TunnelFrame>(resolve => {
+    ws.on("message", data => {
+      const frame = JSON.parse(data.toString()) as TunnelFrame;
+      if (frame.type === "hello-ok") resolve(frame);
+      else if (frame.type === "ping") send({ type: "pong", t: frame.t });
+      else handle(frame, send);
+    });
+  });
+  await once(ws, "open");
+  send({ type: "hello", hostId: host.hostId, version: meta.version,
+    host: { ...meta, agents: [{ ...agent, kind: "acp", status: "running", builtin: true }], allowedWorkspaces: [] } });
+  expect(await hello).toMatchObject({ type: "hello-ok", uiMountBase: `/ui/${host.hostId}/` });
+  return { ws, send };
+}
+
+function fakeUi(env: Setup, host: PairingClaimResponse) {
+  const seen: TunnelFrame[] = [];
+  let upload = Buffer.alloc(0);
+  const fake = fakeHost(env, host, (frame, send) => {
+    seen.push(frame);
+    if (frame.type === "cmd" && frame.cmd === "ui.bootstrap") {
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: {
+        tokenUrl: `http://127.0.0.1:12345/ui/${host.hostId}/?token=launch-secret`, port: 12345,
+        publicPath: `/ui/${host.hostId}/`,
+      } });
+    }
+    if (frame.type === "http.open" && !frame.hasBody) {
+      const enter = frame.path.startsWith("/?token=");
+      send({ type: "http.response", streamId: frame.streamId, status: enter ? 303 : 200, hasBody: !enter,
+        headers: enter ? { "Set-Cookie": ["dsh-auth-1=upstream; Path=/; HttpOnly", "ad_sess=spoof; Path=/"],
+          location: "/?secret=ignored" } : { "content-type": "text/plain", "set-cookie": ["other=value; Path=/other; Domain=localhost"] } });
+      if (!enter) send({ type: "http.data", streamId: frame.streamId, data: Buffer.from("proxied page").toString("base64") });
+      send({ type: "http.end", streamId: frame.streamId });
+    }
+    if (frame.type === "http.data") upload = Buffer.concat([upload, Buffer.from(frame.data, "base64")]);
+    if (frame.type === "http.end" && upload.length) {
+      send({ type: "http.response", streamId: frame.streamId, status: 201, hasBody: true, headers: {} });
+      send({ type: "http.data", streamId: frame.streamId, data: upload.toString("base64") });
+      send({ type: "http.end", streamId: frame.streamId });
+      upload = Buffer.alloc(0);
+    }
+    if (frame.type === "ws.frame") send(frame);
+  });
+  return { ready: fake, seen };
+}
+
+async function enterUi(env: Setup, host: PairingClaimResponse, owner: Awaited<ReturnType<Setup["register"]>>) {
+  const response = await env.api(`/v1/hosts/${host.hostId}/ui/bootstrap`, "POST", { agentId: "dsh" }, owner.accessToken);
+  expect(response.status).toBe(200);
+  const ticket = await body<{ enterPath: string; expiresAt: string }>(response);
+  expect(ticket.enterPath).not.toContain("launch-secret");
+  const enter = await env.api(ticket.enterPath, "GET", undefined, undefined, { Cookie: owner.cookie });
+  return { ticket, enter };
+}
+
+describe("relay API and tunnel", () => {
+  it("authenticates, rotates refresh tokens once, revokes sessions and persists accounts", async () => {
+    const env = await setup();
+    expect((env.relay.httpServer.address() as AddressInfo).port).toBe(env.relay.port);
+    expect(await body(await env.api("/v1/healthz"))).toMatchObject({ version: "1.0.0", ok: true });
+    expect((await env.api("/v1/me")).status).toBe(401);
+    expect((await env.api("/v1/auth/register", "POST", { ...loginData, password: "short" })).status).toBe(400);
+    const owner = await env.register();
+    expect(owner.cookieHeader).toMatch(/HttpOnly; SameSite=Lax; Path=\/; Max-Age=2592000/);
+    expect(owner.cookieHeader).not.toContain("Secure");
+    expect(owner.user.email).toBe("owner@example.com");
+    expect((await env.api("/v1/auth/register", "POST", loginData)).status).toBe(409);
+    expect((await env.api("/v1/auth/login", "POST", { ...loginData, password: "incorrect" })).status).toBe(401);
+    const login = await env.api("/v1/auth/login", "POST", loginData);
+    expect(login.status).toBe(200);
+    expect(sessionCookie(login)).not.toBe(owner.cookie);
+
+    const refreshed = await Promise.all([0, 1].map(() => env.api("/v1/auth/refresh", "POST", { refreshToken: owner.refreshToken })));
+    expect(refreshed.map(r => r.status).sort()).toEqual([200, 401]);
+    const next = await body<AuthResponse>(refreshed.find(r => r.ok)!);
+    expect(await body(await env.api("/v1/me", "GET", undefined, next.accessToken))).toEqual({ user: owner.user });
+    expect((await env.api("/v1/me", "GET", undefined, next.accessToken + ".")).status).toBe(401);
+    expect((await env.api("/v1/auth/logout", "POST", undefined, next.accessToken)).status).toBe(204);
+    expect((await env.api("/v1/me", "GET", undefined, next.accessToken)).status).toBe(401);
+    expect((await env.api("/v1/auth/refresh", "POST", { refreshToken: next.refreshToken })).status).toBe(401);
+
+    const disk = await readFile(join(env.dir, "agentdeck.json"), "utf8");
+    expect(disk).not.toContain(loginData.password);
+    expect(disk).not.toContain(owner.refreshToken);
+    await env.relay.close();
+    const restarted = await createRelayServer({ port: 0, dataDir: env.dir, allowRegistration: false });
+    cleanup.push(restarted.close);
+    const credentials = await body<AuthResponse>(login);
+    expect((await fetch(restarted.url + "/v1/me", { headers: authorization(credentials.accessToken) })).status).toBe(200);
+    expect((await fetch(restarted.url + "/v1/auth/register", { method: "POST", body: JSON.stringify(loginData) })).status).toBe(403);
+  });
+
+  it("claims a code once, rejects expiry and enforces host ownership", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const other = await env.register({ ...loginData, email: "other@example.com" });
+    const code = await env.makeCode(owner.accessToken);
+    expect(code.code).toMatch(/^[23456789A-HJ-NP-Z]{4}-[23456789A-HJ-NP-Z]{4}$/);
+    expect(code.hostCommandHint).toContain(env.relay.url);
+    const claims = await Promise.all([env.claim(code.code), env.claim(code.code)]);
+    expect(claims.map(r => r.status).sort()).toEqual([200, 404]);
+    const host = await body<PairingClaimResponse>(claims.find(r => r.ok)!);
+    expect(host.hostToken).toMatch(/^[0-9a-f]{64}$/);
+    expect((await env.api(`/v1/hosts/${host.hostId}`, "GET", undefined, other.accessToken)).status).toBe(404);
+    const renamed = await env.api(`/v1/hosts/${host.hostId}`, "PATCH", { name: "Renamed" }, owner.accessToken);
+    expect(await body(renamed)).toMatchObject({ host: { name: "Renamed", online: false } });
+
+    const expiring = await env.makeCode(owner.accessToken);
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiring.expiresAt));
+    expect((await env.claim(expiring.code)).status).toBe(404);
+    vi.restoreAllMocks();
+    const disk = await readFile(join(env.dir, "agentdeck.json"), "utf8");
+    expect(disk).not.toContain(host.hostToken);
+    expect(disk).not.toContain(expiring.code);
+  });
+
+  it("negotiates the tunnel, rejects a bad token and version, and revokes a deleted host", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    expect((await rejectedUpgrade(env, "/v1/tunnel", { ...tunnelHeaders(host), ...authorization("bad") })).status).toBe(401);
+    const unsupported = await rejectedUpgrade(env, "/v1/tunnel", { ...tunnelHeaders(host), "X-AgentDeck-Version": "2" });
+    expect(unsupported).toMatchObject({ status: 400, text: expect.stringContaining("unsupported-version") });
+    const fake = await fakeHost(env, host);
+    const hosts = await body<{ hosts: HostSummary[] }>(await env.api("/v1/hosts", "GET", undefined, owner.accessToken));
+    expect(hosts.hosts[0]).toMatchObject({ online: true, agents: [agent] });
+    const closed = once(fake.ws, "close");
+    expect((await env.api(`/v1/hosts/${host.hostId}`, "DELETE", undefined, owner.accessToken)).status).toBe(204);
+    await closed;
+    expect((await rejectedUpgrade(env, "/v1/tunnel", tunnelHeaders(host))).status).toBe(401);
+  });
+
+  it("passes agent REST commands through the tunnel and maps host errors", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    const path = `/v1/hosts/${host.hostId}/agents`;
+    expect((await env.api(path, "GET", undefined, owner.accessToken)).status).toBe(503);
+    const received: TunnelFrame[] = [];
+    const fake = await fakeHost(env, host, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      received.push(frame);
+      if (frame.cmd === "agent.stop") {
+        send({ type: "cmd.result", id: frame.id, ok: false, error: { code: "agent-not-running", message: "Stopped" } });
+      } else {
+        const payload = frame.cmd === "agents.list" ? { agents: [agent] } :
+          frame.cmd === "agents.remove" ? { ok: true } : { agent };
+        send({ type: "cmd.result", id: frame.id, ok: true, payload });
+      }
+    });
+    const request = (suffix = "", method = "GET", data?: unknown) => env.api(path + suffix, method, data, owner.accessToken);
+    expect(await body(await request())).toEqual({ agents: [agent] });
+    expect((await request("", "POST", { name: "New", kind: "exec", command: "program" })).status).toBe(201);
+    expect((await request("/dsh", "PATCH", { name: "Renamed" })).status).toBe(200);
+    expect((await request("/dsh/start", "POST")).status).toBe(202);
+    const stopped = await request("/dsh/stop", "POST");
+    expect(stopped.status).toBe(409);
+    expect(await body(stopped)).toMatchObject({ error: { code: "agent-error", details: { code: "agent-not-running" } } });
+    expect((await request("/dsh", "DELETE")).status).toBe(204);
+    expect(received).toContainEqual(expect.objectContaining({ cmd: "agents.update", payload: { agentId: "dsh", patch: { name: "Renamed" } } }));
+    fake.send({ type: "event", topic: "agents.changed", payload: { agents: [] } });
+    await vi.waitFor(async () => {
+      const hosts = await body<{ hosts: HostSummary[] }>(await env.api("/v1/hosts", "GET", undefined, owner.accessToken));
+      expect(hosts.hosts[0].agents).toEqual([]);
+    });
+  });
+
+  it("times out unanswered commands without taking their tunnel offline", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    let received!: () => void;
+    const sent = new Promise<void>(resolve => { received = resolve; });
+    await fakeHost(env, host, frame => {
+      if (frame.type === "cmd" && frame.cmd === "agents.list") received();
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const response = env.api(`/v1/hosts/${host.hostId}/agents`, "GET", undefined, owner.accessToken);
+      await sent;
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect((await response).status).toBe(504);
+    } finally {
+      vi.useRealTimers();
+    }
+    const hosts = await body<{ hosts: HostSummary[] }>(
+      await env.api("/v1/hosts", "GET", undefined, owner.accessToken),
+    );
+    expect(hosts.hosts[0].online).toBe(true);
+  });
+
+  it("exchanges Web UI tickets privately, scopes cookies and streams HTTP with the public Host", async () => {
+    const env = await setup({ publicUrl: "https://relay.example.test:8443" });
+    const owner = await env.register();
+    expect(owner.cookieHeader).toContain("Secure");
+    const host = await env.pair(owner.accessToken);
+    const fake = fakeUi(env, host);
+    await fake.ready;
+    const { ticket, enter } = await enterUi(env, host, owner);
+    const mount = `/ui/${host.hostId}/`;
+    expect(enter.status).toBe(303);
+    expect(enter.headers.get("location")).toBe(mount);
+    expect(enter.headers.getSetCookie()).toEqual([`dsh-auth-1=upstream; HttpOnly; Path=${mount}; Secure`]);
+    expect((await env.api(ticket.enterPath, "GET", undefined, undefined, { Cookie: owner.cookie })).status).toBe(404);
+    expect((await env.api(mount)).status).toBe(401);
+    const cookies = owner.cookie + "; dsh-auth-1=upstream";
+    const page = await env.api(mount + "a%2Fb?some=%2F", "GET", undefined, undefined, {
+      Cookie: cookies, "x-agentdeck-port": "65535",
+    });
+    expect(await page.text()).toBe("proxied page");
+    expect(page.headers.getSetCookie()).toEqual([`other=value; Path=${mount}; Secure`]);
+    expect(fake.seen).toContainEqual(expect.objectContaining({
+      type: "http.open", path: "/?token=launch-secret", headers: { host: "relay.example.test:8443", "x-agentdeck-port": "12345" },
+    }));
+    expect(fake.seen).toContainEqual(expect.objectContaining({
+      type: "http.open", path: "/a%2Fb?some=%2F", headers: expect.objectContaining({
+        host: "relay.example.test:8443", cookie: "dsh-auth-1=upstream", "x-agentdeck-port": "12345",
+      }),
+    }));
+    expect((await env.api(mount, "POST", { message: "blocked" }, undefined, { Cookie: cookies })).status).toBe(403);
+    const upload = await env.api(mount + "upload", "POST", { message: "echo" }, undefined, {
+      Cookie: cookies, Origin: "https://relay.example.test:8443",
+    });
+    expect(upload.status).toBe(201);
+    expect(await body(upload)).toEqual({ message: "echo" });
+    const oversized = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request(env.relay.url + mount + "upload", {
+        method: "POST",
+        headers: { Cookie: cookies, Origin: "https://relay.example.test:8443", "Content-Length": 100 * 1024 * 1024 + 1 },
+      }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+      req.once("error", reject);
+      req.end();
+    });
+    expect(oversized).toBe(413);
+    expect(await readFile(join(env.dir, "agentdeck.json"), "utf8")).not.toContain("launch-secret");
+  });
+
+  it("proxies WebSocket text and binary data and rejects a cross-origin handshake", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    const fake = fakeUi(env, host);
+    await fake.ready;
+    await enterUi(env, host, owner);
+    const path = `/ui/${host.hostId}/socket?q=1`;
+    expect((await rejectedUpgrade(env, path, { Cookie: owner.cookie, Origin: "https://different.example" })).status).toBe(403);
+    const ws = connect(env, path, { Cookie: owner.cookie, Origin: env.relay.url }, ["agentdeck-test"]);
+    await once(ws, "open");
+    expect(ws.protocol).toBe("agentdeck-test");
+    const text = once(ws, "message");
+    ws.send("hello");
+    const [textData, textBinary] = await text;
+    expect([textData.toString(), textBinary]).toEqual(["hello", false]);
+    const binary = once(ws, "message");
+    ws.send(Buffer.from([0, 255, 7]));
+    expect(await binary).toEqual([Buffer.from([0, 255, 7]), true]);
+    expect(fake.seen).toContainEqual(expect.objectContaining({
+      type: "ws.open", path: "/socket?q=1", headers: expect.objectContaining({
+        host: new URL(env.relay.url).host, upgrade: "websocket", "sec-websocket-protocol": "agentdeck-test",
+      }),
+    }));
+    const closed = once(ws, "close");
+    ws.close(1000, "done");
+    await closed;
+    await vi.waitFor(() => expect(fake.seen).toContainEqual(expect.objectContaining({ type: "ws.close", code: 1000 })));
+  });
+
+  it("passes ACP text unchanged after readiness and closes the channel on logout", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    const acpFrames: TunnelFrame[] = [];
+    const fake = await fakeHost(env, host, (frame, send) => {
+      acpFrames.push(frame);
+      if (frame.type === "acp.open") setImmediate(() => send({ type: "acp.ready", channelId: frame.channelId }));
+      if (frame.type === "acp.frame") send(frame);
+    });
+    const path = `/v1/acp/${host.hostId}/dsh`;
+    expect((await rejectedUpgrade(env, path, {})).status).toBe(401);
+    const ws = connect(env, path, authorization(owner.accessToken));
+    await once(ws, "open");
+    const reply = once(ws, "message");
+    const request = '{"jsonrpc":"2.0", "id":12, "method":"x/custom", "params":{"hello":true}}';
+    ws.send(request);
+    expect((await reply)[0].toString()).toBe(request);
+    const event = once(ws, "message");
+    const open = acpFrames.find(frame => frame.type === "acp.open")!;
+    expect(open.agentId).toBe("dsh");
+    fake.send({ type: "acp.frame", channelId: open.channelId, data: '{"jsonrpc":"2.0","method":"session/update"}' });
+    expect((await event)[0].toString()).toContain("session/update");
+    const close = once(ws, "close");
+    expect((await env.api("/v1/auth/logout", "POST", undefined, owner.accessToken)).status).toBe(204);
+    expect((await close)[0]).toBe(1008);
+    await vi.waitFor(() => expect(acpFrames).toContainEqual({ type: "acp.close", channelId: open.channelId }));
+  });
+
+  it("replays early task output, delivers live output and terminal status, and cancels via host", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    const encoded = (text: string) => Buffer.from(text).toString("base64");
+    const fake = await fakeHost(env, host, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      if (frame.cmd === "task.create") {
+        send({ type: "event", topic: "task.output", payload: { taskId: "task1", stream: "stdout", data: encoded("early") } });
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: "task1" } });
+      }
+      if (frame.cmd === "task.cancel") {
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { ok: true } });
+        send({ type: "event", topic: "task.status", payload: { taskId: "task1", status: "cancelled", exitCode: null } });
+      }
+    });
+    const create = await env.api(`/v1/hosts/${host.hostId}/agents/exec/tasks`, "POST", { prompt: "test" }, owner.accessToken);
+    expect(create.status).toBe(201);
+    expect(await body(create)).toEqual({ taskId: "task1", status: "running" });
+    const ws = connect(env, "/v1/tasks/task1/stream", authorization(owner.accessToken));
+    const frames: unknown[] = [];
+    ws.on("message", data => frames.push(JSON.parse(data.toString())));
+    await once(ws, "open");
+    const closed = once(ws, "close");
+    fake.send({ type: "event", topic: "task.output", payload: { taskId: "task1", stream: "stderr", data: encoded("live") } });
+    await vi.waitFor(() => expect(frames).toHaveLength(2));
+    expect((await env.api("/v1/tasks/task1/cancel", "POST", undefined, owner.accessToken)).status).toBe(202);
+    expect((await closed)[0]).toBe(1000);
+    expect(frames).toEqual([
+      { type: "output", stream: "stdout", data: encoded("early") },
+      { type: "output", stream: "stderr", data: encoded("live") },
+      { type: "status", status: "cancelled", exitCode: null },
+    ]);
+    const result = await body<{ task: TaskInfo }>(await env.api("/v1/tasks/task1", "GET", undefined, owner.accessToken));
+    expect(result.task).toMatchObject({ status: "cancelled", bytes: 9, exitCode: null, finishedAt: expect.any(String) });
+  });
+
+  it("rate-limits repeated login and pairing requests", async () => {
+    const env = await setup();
+    for (let i = 0; i < 10; i++) {
+      expect((await env.api("/v1/auth/login", "POST", {})).status).toBe(400);
+      expect((await env.claim("ZZZZ-ZZZZ")).status).toBe(404);
+    }
+    const blocked = await env.api("/v1/auth/login", "POST", loginData);
+    expect(blocked.status).toBe(429);
+    expect(await body(blocked)).toMatchObject({ error: { code: "rate-limited" } });
+    expect((await env.claim("ZZZZ-ZZZZ")).status).toBe(429);
+  });
+
+  it("proxies host management tools, triggers notifications, serves PWA and downloads APK", async () => {
+    const fetchMock = vi.fn(async () => new Response("ok", { status: 200 }));
+    const notifier = new Notifier({ telegramBotToken: "bot123", telegramChatId: "chat99", fetchImpl: fetchMock as unknown as typeof fetch });
+    const apkDir = await mkdtemp(join(tmpdir(), "agentdeck-apk-test-"));
+    cleanup.push(() => rm(apkDir, { recursive: true, force: true }));
+    const apkFile = join(apkDir, "app.apk");
+    await writeFile(apkFile, "PK-APK-TEST");
+    await writeFile(join(apkDir, "install-windows.ps1"), "Write-Host 'AgentDeck'\n");
+    await writeFile(join(apkDir, "agentdeck-host-windows.zip"), "PK-WIN-ZIP");
+    await writeFile(join(apkDir, "install-linux.sh"), "#!/usr/bin/env bash\n# AgentDeck Linux\n");
+    await writeFile(join(apkDir, "agentdeck-host-linux.tar.gz"), "GZ-LINUX-TGZ");
+
+    const env = await setup({ notifier, apkPath: apkFile, downloadDir: apkDir });
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    const seenCmds: string[] = [];
+    const fake = await fakeHost(env, host, (frame, send) => {
+      if (frame.type === "acp.open") setImmediate(() => send({ type: "acp.ready", channelId: frame.channelId }));
+      if (frame.type === "acp.frame") send(frame);
+      if (frame.type !== "cmd") return;
+      seenCmds.push(frame.cmd);
+      const payloads: Record<string, unknown> = {
+        "agents.rescan": { agents: [agent] },
+        "workspaces.list": { allowedWorkspaces: ["/work"] },
+        "workspaces.update": { allowedWorkspaces: ["/work", "D:\\Repo"] },
+        "workspaces.browse": { path: "/work", parent: "/", entries: [{ name: "sub", path: "/work/sub", isDir: true }], roots: ["/work"] },
+        "host.logs": { path: "/logs/host.log", lines: ["INFO started"] },
+        "git.summary": { branch: "main", status: "M a.ts", diffStat: "1 file", diff: "+ok", truncated: false, clean: false },
+      };
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: payloads[frame.cmd] ?? {} });
+    });
+
+    expect((await env.api(`/v1/hosts/${host.hostId}/rescan`, "POST", {}, owner.accessToken)).status).toBe(200);
+    expect(await body(await env.api(`/v1/hosts/${host.hostId}/workspaces`, "GET", undefined, owner.accessToken))).toEqual({ allowedWorkspaces: ["/work"] });
+    expect(await body(await env.api(`/v1/hosts/${host.hostId}/workspaces`, "PATCH", { allowedWorkspaces: ["/work", "D:\\Repo"] }, owner.accessToken)))
+      .toEqual({ allowedWorkspaces: ["/work", "D:\\Repo"] });
+    expect(await body(await env.api(`/v1/hosts/${host.hostId}/workspaces/browse`, "POST", {}, owner.accessToken)))
+      .toMatchObject({ path: "/work", entries: [{ name: "sub" }] });
+    expect(await body(await env.api(`/v1/hosts/${host.hostId}/logs`, "GET", undefined, owner.accessToken)))
+      .toMatchObject({ lines: ["INFO started"] });
+    expect(await body(await env.api(`/v1/hosts/${host.hostId}/git`, "POST", { cwd: "/work" }, owner.accessToken)))
+      .toMatchObject({ branch: "main", clean: false });
+    expect(seenCmds).toEqual(["agents.rescan", "workspaces.list", "workspaces.update", "workspaces.browse", "host.logs", "git.summary"]);
+
+    fake.send({ type: "event", topic: "agent.notification", payload: { kind: "permission", title: "Run rm?", body: "tool" } });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect((fetchMock.mock.calls[0] as any)[0]).toContain("api.telegram.org/botbot123/sendMessage");
+
+    const pwa = await env.api("/");
+    expect(pwa.status).toBe(200);
+    expect(await pwa.text()).toContain("AgentDeck");
+    expect((await env.api("/manifest.webmanifest")).status).toBe(200);
+    expect((await env.api("/sw.js")).status).toBe(200);
+
+    // Cookie + same-origin WebSocket upgrade for PWA works, cross-origin rejected.
+    expect((await rejectedUpgrade(env, `/v1/acp/${host.hostId}/dsh`, { Cookie: owner.cookie, Origin: "https://evil.example" })).status).toBe(403);
+    const pwaWs = connect(env, `/v1/acp/${host.hostId}/dsh`, { Cookie: owner.cookie, Origin: env.relay.url });
+    await once(pwaWs, "open");
+    const echo = once(pwaWs, "message");
+    pwaWs.send('{"jsonrpc":"2.0","id":1,"method":"x/ping"}');
+    expect((await echo)[0].toString()).toContain("x/ping");
+
+    expect((await env.api("/download/agentdeck.apk")).status).toBe(401);
+    const apkHead = await env.api("/download/agentdeck.apk", "HEAD", undefined, owner.accessToken);
+    expect(apkHead.status).toBe(200);
+    expect(apkHead.headers.get("content-length")).toBe(String("PK-APK-TEST".length));
+    expect(await apkHead.text()).toBe("");
+    const apkRes = await env.api("/download/agentdeck.apk", "GET", undefined, owner.accessToken);
+    expect(apkRes.status).toBe(200);
+    expect(await apkRes.text()).toBe("PK-APK-TEST");
+
+    const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.8" });
+
+    const verRes = await env.api("/download/version.json", "GET", undefined, owner.accessToken);
+    expect(verRes.status).toBe(200);
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.8", githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+
+    const psRes = await env.api("/download/install-windows.ps1", "GET", undefined, owner.accessToken);
+    expect(psRes.status).toBe(200);
+    expect(await psRes.text()).toContain("AgentDeck");
+
+    const zipRes = await env.api("/download/agentdeck-host-windows.zip", "GET", undefined, owner.accessToken);
+    expect(zipRes.status).toBe(200);
+    expect(await zipRes.text()).toBe("PK-WIN-ZIP");
+
+    const shRes = await env.api("/download/install-linux.sh", "GET", undefined, owner.accessToken);
+    expect(shRes.status).toBe(200);
+    expect(await shRes.text()).toContain("AgentDeck Linux");
+
+    const tgzRes = await env.api("/download/agentdeck-host-linux.tar.gz", "GET", undefined, owner.accessToken);
+    expect(tgzRes.status).toBe(200);
+    expect(await tgzRes.text()).toBe("GZ-LINUX-TGZ");
+  });
+
+  it("promotes first user to single admin and supports admin user management even when public registration is disabled", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agentdeck-admin-"));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    // Start with open registration so the first user registers as admin.
+    const env1 = await setup({ dataDir: dir, allowRegistration: true });
+    const admin = await env1.register({ email: "owner@example.com", password: "AdminPass123!", displayName: "Owner" });
+    expect(admin.user.role).toBe("admin");
+    await env1.relay.close();
+
+    // Restart on same dataDir with public registration disabled.
+    const env = await setup({ dataDir: dir, allowRegistration: false });
+    const loginRes = await env.api("/v1/auth/login", "POST", { email: "owner@example.com", password: "AdminPass123!" });
+    expect(loginRes.status).toBe(200);
+    const adminAuth = await body<{ user: { id: string; role: string }; accessToken: string }>(loginRes);
+    expect(adminAuth.user.role).toBe("admin");
+
+    // Public registration is rejected
+    expect((await env.api("/v1/auth/register", "POST", { email: "stranger@example.com", password: "password123" })).status).toBe(403);
+
+    // Admin creates a user with auto-generated password
+    const createRes = await env.api("/v1/admin/users", "POST", { email: "friend@example.com", displayName: "Friend" }, adminAuth.accessToken);
+    expect(createRes.status).toBe(201);
+    const created = await body<{ user: { id: string; email: string; role: string; displayName: string; hostCount: number }; password: string }>(createRes);
+    expect(created.user).toMatchObject({ email: "friend@example.com", displayName: "Friend", role: "user", hostCount: 0 });
+    expect(created.password.length).toBeGreaterThanOrEqual(8);
+
+    // Created user can log in, sees role === "user", and gets 403 on admin endpoints
+    const friendLogin = await env.api("/v1/auth/login", "POST", { email: "friend@example.com", password: created.password });
+    expect(friendLogin.status).toBe(200);
+    const friendAuth = await body<{ user: { role: string }; accessToken: string }>(friendLogin);
+    expect(friendAuth.user.role).toBe("user");
+    expect((await env.api("/v1/admin/users", "GET", undefined, friendAuth.accessToken)).status).toBe(403);
+    expect((await env.api("/v1/admin/users", "POST", { email: "x@example.com" }, friendAuth.accessToken)).status).toBe(403);
+
+    // Admin lists users
+    const listRes = await body<{ users: Array<{ id: string; role: string }> }>(await env.api("/v1/admin/users", "GET", undefined, adminAuth.accessToken));
+    expect(listRes.users).toHaveLength(2);
+    expect(listRes.users[0].role).toBe("admin");
+
+    // Admin resets friend's password -> old session is revoked, new password works
+    const resetRes = await env.api(`/v1/admin/users/${created.user.id}/password`, "POST", { password: "NewPassword99!" }, adminAuth.accessToken);
+    expect(resetRes.status).toBe(200);
+    expect((await env.api("/v1/me", "GET", undefined, friendAuth.accessToken)).status).toBe(401);
+    expect((await env.api("/v1/auth/login", "POST", { email: "friend@example.com", password: "NewPassword99!" })).status).toBe(200);
+
+    // Admin cannot delete themselves
+    expect((await env.api(`/v1/admin/users/${adminAuth.user.id}`, "DELETE", undefined, adminAuth.accessToken)).status).toBe(400);
+
+    // Admin deletes friend -> friend can no longer log in
+    expect((await env.api(`/v1/admin/users/${created.user.id}`, "DELETE", undefined, adminAuth.accessToken)).status).toBe(204);
+    expect((await env.api("/v1/auth/login", "POST", { email: "friend@example.com", password: "NewPassword99!" })).status).toBe(401);
+    const listAfter = await body<{ users: Array<{ id: string }> }>(await env.api("/v1/admin/users", "GET", undefined, adminAuth.accessToken));
+    expect(listAfter.users).toHaveLength(1);
+  });
+});

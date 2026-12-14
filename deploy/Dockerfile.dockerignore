@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!packages/
+!packages/protocol/
+!packages/protocol/src/
+!packages/protocol/src/**
+!packages/relay/
+!packages/relay/package.json
+!packages/relay/src/
+!packages/relay/src/**

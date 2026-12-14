@@ -1,0 +1,22 @@
+{
+  "name": "@agentdeck/host-agent",
+  "version": "0.0.8",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "agentdeck-host": "./bin/agentdeck-host.mjs"
+  },
+  "main": "./src/main.ts",
+  "dependencies": {
+    "@agentdeck/acp-bridge": "0.0.8",
+    "@agentdeck/protocol": "0.0.8",
+    "ws": "^8.18.0"
+  },
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --outfile=dist/host-agent.mjs --external:ws"
+  }
+}

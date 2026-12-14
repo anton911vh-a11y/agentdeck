@@ -1,0 +1,9 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$RELAY_DOMAIN} {
+	reverse_proxy relay:8787 {
+		header_up X-AgentDeck-Client-IP {remote_host}
+	}
+}
