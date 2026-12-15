@@ -9,8 +9,8 @@ import { zstdCompressSync } from "node:zlib";
 import { decompress } from "fzstd";
 import { isPermissionMode, type AcpHub } from "@agentdeck/acp-bridge";
 import type {
-  ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary, ChatToolCall,
-  PermissionMode, SubagentModelRef, SubagentSettings,
+  AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult,
+  ChatSummary, ChatToolCall, PermissionMode, SubagentModelRef, SubagentSettings,
 } from "@agentdeck/protocol";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, readJson, saveAgentPrefs, writeJson } from "../config.ts";
 import { readDshDesktopCatalog } from "../dshAgent.ts";
@@ -261,6 +261,89 @@ function mergeNativeOptions(
   };
 }
 
+const DSH_QUOTA_TTL_MS = 30_000;
+
+export function parseDshCredentialsGrant(raw: string): { token: string; issuer: string } | undefined {
+  const blockMatch = /deepseek-account-platform\/default["']?\s*:\s*([\s\S]*?)(?=\n  \S|\n\S|$)/.exec(raw);
+  if (!blockMatch) return undefined;
+  const block = blockMatch[1];
+  const inline = block.trim();
+  if (inline.startsWith("{") || inline.startsWith('"{') || inline.startsWith("'{")) {
+    const cleaned = inline.replace(/^["']|["']$/g, "").replace(/\\"/g, '"');
+    try {
+      const parsed = asRecord(JSON.parse(cleaned));
+      const token = asText(parsed.token);
+      if (token) return { token, issuer: (asText(parsed.issuer) ?? "https://platform.deepseek.com").replace(/\/+$/, "") };
+    } catch {
+      // Fall through to YAML key extraction.
+    }
+  }
+  const token = /^\s*token:\s*["']?([^\s"']+)["']?/m.exec(block)?.[1];
+  if (!token) return undefined;
+  const issuer = (/^\s*issuer:\s*["']?([^\s"']+)["']?/m.exec(block)?.[1] ?? "https://platform.deepseek.com").replace(/\/+$/, "");
+  return { token, issuer };
+}
+
+function formatMoney(amount: number, currency: string): string {
+  const sym = currency === "CNY" ? "¥" : "$";
+  return `${sym}${amount.toFixed(2)}`;
+}
+
+export function parseDshUserSummary(raw: unknown): AgentQuotaInfo | undefined {
+  const root = asRecord(raw);
+  const data = asRecord(root.data);
+  const biz = Object.keys(asRecord(data.biz_data)).length > 0
+    ? asRecord(data.biz_data)
+    : Object.keys(asRecord(root.biz_data)).length > 0 ? asRecord(root.biz_data) : root;
+  const normal = asArray(biz.normal_wallets).map(asRecord);
+  const bonus = asArray(biz.bonus_wallets).map(asRecord);
+  if (!normal.length && !bonus.length) return undefined;
+
+  const totals = new Map<string, { normal: number; bonus: number }>();
+  const addWallet = (list: Record<string, unknown>[], kind: "normal" | "bonus") => {
+    for (const w of list) {
+      const cur = (asText(w.currency) ?? "USD").toUpperCase();
+      const val = Number(w.balance);
+      if (!Number.isFinite(val)) continue;
+      const entry = totals.get(cur) ?? { normal: 0, bonus: 0 };
+      entry[kind] += val;
+      totals.set(cur, entry);
+    }
+  };
+  addWallet(normal, "normal");
+  addWallet(bonus, "bonus");
+  if (totals.size === 0) return undefined;
+
+  const primaryCur = totals.has("USD") && ((totals.get("USD")!.normal + totals.get("USD")!.bonus) > 0 || !totals.has("CNY"))
+    ? "USD"
+    : [...totals.keys()][0];
+  const primary = totals.get(primaryCur)!;
+  const totalBalance = primary.normal + primary.bonus;
+  const anyPositive = [...totals.values()].some(v => v.normal + v.bonus > 0);
+  const exhausted = !anyPositive;
+
+  const balanceLabel = primary.bonus > 0.005
+    ? `${formatMoney(totalBalance, primaryCur)} (бонус ${formatMoney(primary.bonus, primaryCur)})`
+    : formatMoney(totalBalance, primaryCur);
+
+  const costs = asArray(biz.total_costs).map(asRecord);
+  const spentPrimary = costs.find(c => (asText(c.currency) ?? "").toUpperCase() === primaryCur);
+  const spentVal = spentPrimary ? Number(spentPrimary.amount) : Number.NaN;
+  const spentPart = Number.isFinite(spentVal) && spentVal > 0 ? ` · потрачено ${formatMoney(spentVal, primaryCur)}` : "";
+
+  const summary = exhausted
+    ? `Баланс DeepSeek исчерпан (${formatMoney(0, primaryCur)})`
+    : `Баланс DeepSeek: ${balanceLabel}${spentPart}`;
+
+  return {
+    exhausted,
+    planType: "DeepSeek",
+    summary,
+    creditsBalance: formatMoney(totalBalance, primaryCur),
+    windows: [],
+  };
+}
+
 export class DshChats implements ChatProvider {
   private readonly cachedOptions = new Map<string, Pick<ChatNewResult, "models" | "configOptions">>();
   private latestOptions?: Pick<ChatNewResult, "models" | "configOptions">;
@@ -269,6 +352,8 @@ export class DshChats implements ChatProvider {
   private readonly pendingForkPrefix = new Map<string, string>();
   private readonly sessionModes = new Map<string, PermissionMode>();
   private readonly deckHome: string;
+  private latestQuota?: AgentQuotaInfo;
+  private quotaFetchedAt = 0;
 
   constructor(
     private readonly hub: DshHub,
@@ -604,11 +689,39 @@ export class DshChats implements ChatProvider {
     };
   }
 
-  async options(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings }> {
-    const hydrated = await this.ensureModelOptions(this.latestOptions);
+  private async refreshQuota(force = false): Promise<AgentQuotaInfo | undefined> {
+    if (!force && this.latestQuota && Date.now() - this.quotaFetchedAt < DSH_QUOTA_TTL_MS) {
+      return this.latestQuota;
+    }
+    try {
+      const credRaw = await readFile(join(this.home, ".credentials.yaml"), "utf8").catch(() => undefined);
+      if (!credRaw) return this.latestQuota;
+      const grant = parseDshCredentialsGrant(credRaw);
+      if (!grant) return this.latestQuota;
+      const res = await fetch(`${grant.issuer}/api/v0/users/get_user_summary`, {
+        headers: { "x-dsh-auth-token": grant.token },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) return this.latestQuota;
+      const parsed = parseDshUserSummary(await res.json());
+      if (parsed) {
+        this.latestQuota = parsed;
+        this.quotaFetchedAt = Date.now();
+      }
+    } catch {
+      // Non-fatal: keep last cached balance.
+    }
+    return this.latestQuota;
+  }
+
+  async options(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
+    const [hydrated, subagentSettings, quota] = await Promise.all([
+      this.ensureModelOptions(this.latestOptions),
+      this.getSubagentSettings(),
+      this.refreshQuota(),
+    ]);
     const merged = this.mergeOptions(undefined, hydrated, true);
-    const subagentSettings = await this.getSubagentSettings();
-    return { ...merged, subagentSettings };
+    return { ...merged, subagentSettings, ...(quota ? { quota } : {}) };
   }
 
   async getSubagentSettings(): Promise<SubagentSettings> {
@@ -790,6 +903,8 @@ export class DshChats implements ChatProvider {
     this.sessionModes.set(sessionId, mode);
     this.hub.setSessionPermissionMode?.(sessionId, mode);
 
+    const quota = await this.refreshQuota();
+
     if (this.hub.isSessionActive(sessionId)) {
       this.openedSessions.add(sessionId);
       const cached = await this.ensureModelOptions(this.cachedOptions.get(sessionId) ?? this.latestOptions, chat.model);
@@ -797,6 +912,7 @@ export class DshChats implements ChatProvider {
       return {
         ...base,
         ...this.mergeOptions(sessionId, cached),
+        ...(quota ? { quota } : {}),
         permissionMode: activeMode,
         autoApprove: activeMode === "full" || undefined,
       };
@@ -812,6 +928,7 @@ export class DshChats implements ChatProvider {
       return {
         ...base,
         ...this.mergeOptions(sessionId, opts),
+        ...(quota ? { quota } : {}),
         permissionMode: activeMode,
         autoApprove: activeMode === "full" || undefined,
       } satisfies ChatOpenResult;
@@ -849,6 +966,7 @@ export class DshChats implements ChatProvider {
         canTakeover: !missingWorkspace || undefined,
         canFork: !missingWorkspace || undefined,
         ...this.mergeOptions(sessionId, fallbackOpts),
+        ...(quota ? { quota } : {}),
         notice: missingWorkspace
           ? "Рабочая папка этого чата больше не существует — история доступна только для чтения."
           : "Чат сейчас открыт на компьютере. Нажмите «Продолжить здесь (закрыть на ПК)», чтобы продолжить в этом же чате, или создайте копию.",
@@ -987,11 +1105,38 @@ export class DshChats implements ChatProvider {
     const activeMode = this.defaultPermissionMode();
     this.sessionModes.set(created.sessionId, activeMode);
     this.hub.setSessionPermissionMode?.(created.sessionId, activeMode);
+    const quota = await this.refreshQuota();
     return {
       ...created,
       ...this.mergeOptions(created.sessionId, opts),
+      ...(quota ? { quota } : {}),
       permissionMode: activeMode,
       autoApprove: activeMode === "full" || undefined,
+    };
+  }
+
+  async branch(req: ChatBranchRequest): Promise<ChatOpenResult> {
+    const forked = await this.fork(req.chatId);
+    const branchTitle = (forked.title ?? "Чат").replace(/\s*·\s*копия$/, "") + " · ветка";
+    const stored = this.forkedChats.get(forked.sessionId);
+    if (stored) {
+      stored.title = branchTitle;
+      this.saveStoredChat({
+        id: forked.sessionId,
+        title: branchTitle,
+        cwd: forked.cwd,
+        model: stored.model,
+        forkedFrom: req.chatId,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    const quota = await this.refreshQuota();
+    return {
+      ...forked,
+      title: branchTitle,
+      ...(quota ? { quota } : {}),
+      ...(req.quote ? { seedQuote: req.quote } : {}),
+      notice: "Создана ветка чата DeepSeek Harness от выбранного фрагмента.",
     };
   }
 }

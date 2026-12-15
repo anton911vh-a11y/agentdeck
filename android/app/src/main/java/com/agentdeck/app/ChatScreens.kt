@@ -1,8 +1,15 @@
 package com.agentdeck.app
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.Rect as AndroidRect
 import android.util.Base64
 import android.util.LruCache
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,11 +34,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -39,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.roundToInt
 
 @Composable
 internal fun AcpScreen(vm: AcpViewModel, agent: Agent?, agentId: String, back: () -> Unit) {
@@ -370,27 +383,155 @@ internal fun ChatImageGallery(images: List<ChatImage>, onClick: (ChatImage) -> U
     }
 }
 
+private class AgentDeckTextToolbar(
+    private val view: View,
+    private val context: Context,
+    private val onAddContext: ((String) -> Unit)?,
+    private val onBranch: ((String) -> Unit)?,
+) : TextToolbar {
+    private var actionMode: ActionMode? = null
+    override var status: TextToolbarStatus = TextToolbarStatus.Hidden
+        private set
+
+    private fun captureSelected(onCopyRequested: (() -> Unit)?): String? {
+        if (onCopyRequested == null) return null
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+        val previous = runCatching { cm.primaryClip }.getOrNull()
+        onCopyRequested.invoke()
+        val captured = runCatching {
+            cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()?.trim()?.takeIf(String::isNotEmpty)
+        if (previous != null) runCatching { cm.setPrimaryClip(previous) }
+        return captured
+    }
+
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?,
+    ) {
+        status = TextToolbarStatus.Shown
+        actionMode?.finish()
+        val callback = object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                if (onCopyRequested != null && onAddContext != null) {
+                    menu.add(0, 101, 0, "В контекст").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                }
+                if (onCopyRequested != null && onBranch != null) {
+                    menu.add(0, 102, 1, "Форк ветки").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                }
+                if (onCopyRequested != null) {
+                    menu.add(0, 103, 2, "Копировать").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                }
+                if (onPasteRequested != null) {
+                    menu.add(0, 104, 3, "Вставить")
+                }
+                if (onCutRequested != null) {
+                    menu.add(0, 105, 4, "Вырезать")
+                }
+                if (onSelectAllRequested != null) {
+                    menu.add(0, 106, 5, "Выбрать всё")
+                }
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                when (item.itemId) {
+                    101 -> captureSelected(onCopyRequested)?.let { onAddContext?.invoke(it) }
+                    102 -> captureSelected(onCopyRequested)?.let { onBranch?.invoke(it) }
+                    103 -> onCopyRequested?.invoke()
+                    104 -> onPasteRequested?.invoke()
+                    105 -> onCutRequested?.invoke()
+                    106 -> onSelectAllRequested?.invoke()
+                    else -> return false
+                }
+                mode.finish()
+                return true
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (actionMode === mode) {
+                    actionMode = null
+                    status = TextToolbarStatus.Hidden
+                }
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: AndroidRect) {
+                outRect.set(rect.left.roundToInt(), rect.top.roundToInt(), rect.right.roundToInt(), rect.bottom.roundToInt())
+            }
+        }
+        actionMode = view.startActionMode(callback, ActionMode.TYPE_FLOATING)
+    }
+
+    override fun hide() {
+        status = TextToolbarStatus.Hidden
+        actionMode?.finish()
+        actionMode = null
+    }
+}
+
 @Composable
-internal fun ChatRow(item: ChatItem, plainAssistant: Boolean = false) {
+internal fun ChatRow(
+    item: ChatItem,
+    plainAssistant: Boolean = false,
+    onAddContext: ((quote: String, role: String) -> Unit)? = null,
+    onBranch: ((quote: String, messageText: String, role: String) -> Unit)? = null,
+) {
     var previewImage by remember { mutableStateOf<ChatImage?>(null) }
     previewImage?.let { img -> FullscreenImageDialog(img) { previewImage = null } }
 
+    val view = LocalView.current
+    val context = LocalContext.current
+    val defaultToolbar = LocalTextToolbar.current
+    val textItem = item as? ChatItem.Text
+    val customToolbar = remember(view, context, textItem?.text, textItem?.role, onAddContext, onBranch) {
+        if (textItem != null && (onAddContext != null || onBranch != null)) {
+            AgentDeckTextToolbar(
+                view = view,
+                context = context,
+                onAddContext = onAddContext?.let { cb -> { sel -> cb(sel, textItem.role) } },
+                onBranch = onBranch?.let { cb -> { sel -> cb(sel, textItem.text, textItem.role) } },
+            )
+        } else {
+            defaultToolbar
+        }
+    }
+
     if (plainAssistant && item is ChatItem.Text && item.role == "assistant") {
-        val context = LocalContext.current
-        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (item.images.isNotEmpty()) {
-                ChatImageGallery(item.images) { previewImage = it }
-            }
-            if (item.text.isNotBlank()) {
-                MarkdownMessage(item.text, Modifier.fillMaxWidth())
-            }
-            if (item.text.length > 24) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(
-                        onClick = { copyToClipboard(context, "Ответ", item.text) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(26.dp),
-                    ) { Text("Копировать", style = MaterialTheme.typography.labelSmall) }
+        CompositionLocalProvider(LocalTextToolbar provides customToolbar) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (item.images.isNotEmpty()) {
+                    ChatImageGallery(item.images) { previewImage = it }
+                }
+                if (item.text.isNotBlank()) {
+                    MarkdownMessage(item.text, Modifier.fillMaxWidth())
+                }
+                if (item.text.length > 8) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        if (onAddContext != null) {
+                            TextButton(
+                                onClick = { onAddContext(item.text.take(600), item.role) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp),
+                            ) { Text("В контекст", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        if (onBranch != null) {
+                            TextButton(
+                                onClick = { onBranch(item.text.take(600), item.text, item.role) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp),
+                            ) { Text("Форк", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        TextButton(
+                            onClick = { copyToClipboard(context, "Ответ", item.text) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp),
+                        ) { Text("Копировать", style = MaterialTheme.typography.labelSmall) }
+                    }
                 }
             }
         }
@@ -400,25 +541,27 @@ internal fun ChatRow(item: ChatItem, plainAssistant: Boolean = false) {
         is ChatItem.Text -> {
             val thinking = item.role == "thinking"
             var expanded by rememberSaveable { mutableStateOf(false) }
-            Card(Modifier.fillMaxWidth(), shape = DeckCardShape, colors = CardDefaults.cardColors(containerColor =
-                if (item.role == "user") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val title = when (item.role) {
-                        "user" -> "Вы"
-                        "thinking" -> "Рассуждение"
-                        "system" -> "Система"
-                        "tool" -> "Инструмент"
-                        else -> "Агент"
-                    }
-                    if (thinking) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Свернуть рассуждение" else title) }
-                    else Text(title, style = MaterialTheme.typography.labelLarge)
-                    if (!thinking || expanded) {
-                        if (item.images.isNotEmpty()) {
-                            ChatImageGallery(item.images) { previewImage = it }
+            CompositionLocalProvider(LocalTextToolbar provides customToolbar) {
+                Card(Modifier.fillMaxWidth(), shape = DeckCardShape, colors = CardDefaults.cardColors(containerColor =
+                    if (item.role == "user") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val title = when (item.role) {
+                            "user" -> "Вы"
+                            "thinking" -> "Рассуждение"
+                            "system" -> "Система"
+                            "tool" -> "Инструмент"
+                            else -> "Агент"
                         }
-                        if (item.text.isNotBlank()) {
-                            SelectionContainer {
-                                Text(remember(item.text) { chatText(item.text) }, style = MaterialTheme.typography.bodyLarge)
+                        if (thinking) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Свернуть рассуждение" else title) }
+                        else Text(title, style = MaterialTheme.typography.labelLarge)
+                        if (!thinking || expanded) {
+                            if (item.images.isNotEmpty()) {
+                                ChatImageGallery(item.images) { previewImage = it }
+                            }
+                            if (item.text.isNotBlank()) {
+                                SelectionContainer {
+                                    Text(remember(item.text) { chatText(item.text) }, style = MaterialTheme.typography.bodyLarge)
+                                }
                             }
                         }
                     }

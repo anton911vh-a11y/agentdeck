@@ -1,8 +1,8 @@
 import { tmpdir } from "node:os";
 import type { AcpSessionUpdate } from "@agentdeck/protocol";
 import type {
-  AgentQuotaInfo, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary,
-  PermissionMode, SubagentSettings,
+  AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult,
+  ChatSummary, PermissionMode, SubagentSettings,
 } from "@agentdeck/protocol";
 
 export const PERMISSION_MODE_OPTIONS = [
@@ -21,6 +21,7 @@ export interface ChatProvider {
   open(chatId: string): Promise<ChatOpenResult>;
   "new"(request: ChatNewRequest): Promise<ChatNewResult>;
   fork?(chatId: string): Promise<ChatOpenResult>;
+  branch?(request: ChatBranchRequest): Promise<ChatOpenResult>;
   takeover?(chatId: string): Promise<ChatOpenResult>;
   options?(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }>;
   setConfigOption?(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] }>;
@@ -122,6 +123,50 @@ export function newAcpSession(result: unknown, cwd: string): ChatNewResult {
   if (!sessionId) throw new Error("Agent did not return a session ID");
   return { sessionId, cwd, ...sessionOptions(result) };
 }
+export function sliceMessagesForBranch(messages: ChatMessage[], messageText?: string): ChatMessage[] {
+  const needle = messageText?.trim();
+  if (!needle) return messages;
+  const snippet = needle.slice(0, 120);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const text = messages[i].text.trim();
+    if (text && (text === needle || text.includes(snippet))) {
+      return messages.slice(0, i + 1);
+    }
+  }
+  return messages;
+}
+
+export function formatBranchContext(
+  messages: ChatMessage[],
+  title?: string,
+  quote?: string,
+  messageText?: string,
+): string {
+  const sliced = sliceMessagesForBranch(messages, messageText);
+  const recent = sliced.filter(m => m.text.trim().length > 0).slice(-24);
+  const lines: string[] = [];
+  if (recent.length > 0) {
+    lines.push(
+      `[Ветка чата «${title || "Чат"}». Ниже история диалога до точки ответвления — продолжай работу именно в этой ветке:]`,
+    );
+    let total = 0;
+    for (const msg of recent) {
+      const who = msg.role === "user" ? "Пользователь" : "Ассистент";
+      const snippet = msg.text.trim().slice(0, 1200);
+      if (total + snippet.length > 7_500) break;
+      total += snippet.length;
+      lines.push(`${who}: ${snippet}`);
+    }
+  }
+  const cleanQuote = quote?.trim();
+  if (cleanQuote) {
+    lines.push("", "[Фокус этой ветки — выделенный фрагмент:]", ...cleanQuote.slice(0, 2_000).split("\n").map(l => `> ${l}`));
+  }
+  if (!lines.length) return "";
+  lines.push("[Конец контекста ветки. Ответь на следующее сообщение пользователя.]\n\n");
+  return lines.join("\n");
+}
+
 /** Test/temporary workspaces should never appear in the main chat catalog. */
 export function isTemporaryCwd(cwd: string): boolean {
   const osTmp = tmpdir().replace(/[\\/]+$/, "");

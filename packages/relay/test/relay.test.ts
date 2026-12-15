@@ -526,11 +526,11 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.10" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.11" });
 
     const verRes = await env.api("/download/version.json", "GET", undefined, owner.accessToken);
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.10", versionCode: 10, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.11", versionCode: 11, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1", "GET", undefined, owner.accessToken);
     expect(psRes.status).toBe(200);

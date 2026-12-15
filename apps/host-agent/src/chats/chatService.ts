@@ -22,6 +22,14 @@ async function chatRequest(provider: ChatProvider | undefined, request: JsonRpcR
     case "x/chats/fork":
       if (!provider.fork) throw new ChatMethodError(-32601, "Fork is not supported for this agent");
       return provider.fork(string(params.chatId, "chatId"));
+    case "x/chats/branch":
+      if (!provider.branch) throw new ChatMethodError(-32601, "Branching is not supported for this agent");
+      return provider.branch({
+        chatId: string(params.chatId, "chatId"),
+        quote: optionalString(params.quote, "quote"),
+        messageText: optionalString(params.messageText, "messageText"),
+        messageRole: optionalString(params.messageRole, "messageRole"),
+      });
     case "x/chats/takeover":
       if (!provider.takeover) throw new ChatMethodError(-32601, "Takeover is not supported for this agent");
       return provider.takeover(string(params.chatId, "chatId"));

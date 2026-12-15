@@ -133,4 +133,37 @@ class WireTest {
         assertEquals(1, streamedItem.images.size)
         assertEquals("BAUG", streamedItem.images[0].base64Data)
     }
+
+    @Test fun parsesDeepSeekBalanceAntigravityGroupsAndBranchSeedQuote() {
+        val dsh = parseAgentQuota(parseJson("""{
+            "exhausted": false,
+            "planType": "DeepSeek",
+            "creditsBalance": "$7.15",
+            "summary": "Баланс DeepSeek: $7.15 · потрачено $12.85",
+            "windows": []
+        }"""))
+        assertNotNull(dsh)
+        assertEquals("$7.15", dsh!!.creditsBalance)
+        assertFalse(dsh.exhausted)
+
+        val agy = parseAgentQuota(parseJson("""{
+            "exhausted": false,
+            "planType": "Antigravity",
+            "windows": [
+                {"group": "Gemini", "label": "Gemini · 5 ч", "usedPercent": 71, "windowMinutes": 300},
+                {"group": "Gemini", "label": "Gemini · Неделя", "usedPercent": 87, "windowMinutes": 10080},
+                {"group": "Claude/GPT", "label": "Claude/GPT · Неделя", "usedPercent": 93, "windowMinutes": 10080}
+            ]
+        }"""))!!
+        assertEquals("Нед 87%", shortQuotaChipLabel(selectQuotaChipWindow(agy, "Gemini 4 Neon")!!))
+        assertEquals("Нед 93%", shortQuotaChipLabel(selectQuotaChipWindow(agy, "Claude Opus 5.5")!!))
+
+        val branched = chatSnapshot(parseJson("""{
+            "sessionId": "s2",
+            "cwd": "/work/app",
+            "seedQuote": "Выделенный фрагмент",
+            "messages": []
+        }""")!!)
+        assertEquals("Выделенный фрагмент", branched.seedQuote)
+    }
 }

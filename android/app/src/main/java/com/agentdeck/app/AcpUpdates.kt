@@ -76,6 +76,7 @@ internal data class QuotaWindow(
     val usedPercent: Int,
     val windowMinutes: Int? = null,
     val resetsAt: String? = null,
+    val group: String? = null,
 )
 internal data class AgentQuota(
     val exhausted: Boolean = false,
@@ -272,19 +273,50 @@ internal fun parseAgentQuota(raw: JsonElement?): AgentQuota? {
             usedPercent = usedPercent,
             windowMinutes = w.num("windowMinutes")?.toInt(),
             resetsAt = w.str("resetsAt"),
+            group = w.str("group"),
         )
     }
     val exhausted = obj.flag("exhausted")
     val summary = obj.str("summary")
-    if (windows.isEmpty() && summary == null && !exhausted) return null
+    val creditsBalance = obj.str("creditsBalance")
+    if (windows.isEmpty() && summary == null && creditsBalance == null && !exhausted) return null
     return AgentQuota(
         exhausted = exhausted,
         planType = obj.str("planType"),
         summary = summary,
         resetsAt = obj.str("resetsAt"),
         windows = windows,
-        creditsBalance = obj.str("creditsBalance"),
+        creditsBalance = creditsBalance,
     )
+}
+
+internal fun selectQuotaChipWindow(quota: AgentQuota, modelLabel: String): QuotaWindow? {
+    if (quota.windows.isEmpty()) return null
+    val hasGroups = quota.windows.any { !it.group.isNullOrBlank() }
+    val candidates = if (hasGroups) {
+        val isThirdParty = modelLabel.contains("claude", ignoreCase = true)
+            || modelLabel.contains("sonnet", ignoreCase = true)
+            || modelLabel.contains("opus", ignoreCase = true)
+            || modelLabel.contains("gpt", ignoreCase = true)
+        val matched = quota.windows.filter { w ->
+            val g = w.group.orEmpty()
+            if (isThirdParty) g.contains("claude", ignoreCase = true) || g.contains("gpt", ignoreCase = true)
+            else g.contains("gemini", ignoreCase = true)
+        }
+        matched.ifEmpty { quota.windows }
+    } else {
+        quota.windows
+    }
+    return candidates.maxByOrNull { it.usedPercent } ?: candidates.first()
+}
+
+internal fun shortQuotaChipLabel(window: QuotaWindow): String {
+    val shortWin = when {
+        window.windowMinutes == 300 || window.label.contains("5 ч") -> "5ч"
+        window.windowMinutes == 10080 || window.label.contains("Неделя") -> "Нед"
+        else -> window.label.substringAfter("·").trim().take(6)
+    }
+    return "$shortWin ${window.usedPercent}%"
 }
 
 internal fun formatQuotaReset(

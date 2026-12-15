@@ -153,7 +153,12 @@ export class AcpManager {
             hub.setDefaultPermissionMode?.(defaultMode);
             let agyProvider = this.providers.get("antigravity");
             if (!agyProvider) {
-              agyProvider = new AntigravityChats(hub, { deckHome: this.home, syntheticOptions: true });
+              agyProvider = new AntigravityChats(hub, {
+                deckHome: this.home,
+                syntheticOptions: true,
+                command: agent.command,
+                env: agent.env,
+              });
               this.providers.set("antigravity", agyProvider);
             }
             binding.provider = agyProvider;

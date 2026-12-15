@@ -1,12 +1,14 @@
 import { isPermissionMode, type AcpHub, type AcpSessionUpdateParams } from "@agentdeck/acp-bridge";
 import type {
-  ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatToolCall, PermissionMode, SubagentSettings,
+  AgentQuotaInfo, ChatBranchRequest, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatToolCall,
+  PermissionMode, SubagentSettings, UsageLimitWindow,
 } from "@agentdeck/protocol";
 import { basename } from "node:path";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
+import { probe } from "../util.ts";
 import {
-  asArray, asRecord, asText, isoDate, newAcpSession, newestFirst, PERMISSION_MODE_OPTIONS,
-  PLAN_MODE_PROMPT_PREFIX, recentHistory, sessionOptions, toolText, type ChatProvider,
+  asArray, asRecord, asText, formatBranchContext, isoDate, newAcpSession, newestFirst, PERMISSION_MODE_OPTIONS,
+  PLAN_MODE_PROMPT_PREFIX, recentHistory, sessionOptions, sliceMessagesForBranch, toolText, type ChatProvider,
 } from "./types.ts";
 
 export function antigravityMessages(updates: AcpSessionUpdateParams[]): ChatMessage[] {
@@ -78,14 +80,89 @@ function nativeModeFor(mode: PermissionMode): string {
 export interface AntigravityChatsOptions {
   deckHome?: string;
   syntheticOptions?: boolean;
+  command?: string;
+  env?: Record<string, string>;
+}
+
+const AGY_QUOTA_TTL_MS = 30_000;
+
+function shortAgyGroup(name: string): string {
+  if (/gemini/i.test(name)) return "Gemini";
+  if (/claude|gpt/i.test(name)) return "Claude/GPT";
+  return name.slice(0, 18);
+}
+
+export function parseAntigravityUsage(raw: unknown): AgentQuotaInfo | undefined {
+  const root = asRecord(raw);
+  const data = asRecord(asRecord(root.command).data);
+  const groups = asArray(data.groups).map(asRecord);
+  if (groups.length === 0) return undefined;
+
+  const windows: UsageLimitWindow[] = [];
+  let groupsWithBuckets = 0;
+  let exhaustedGroups = 0;
+
+  for (const group of groups) {
+    const rawName = asText(group.name) ?? "Модели";
+    const groupLabel = shortAgyGroup(rawName);
+    const buckets = asArray(group.buckets).map(asRecord);
+    if (!buckets.length) continue;
+    groupsWithBuckets++;
+    let groupExhausted = false;
+
+    for (const bucket of buckets) {
+      const rem = typeof bucket.remaining_fraction === "number" && Number.isFinite(bucket.remaining_fraction)
+        ? bucket.remaining_fraction
+        : undefined;
+      if (rem === undefined) continue;
+      const usedPercent = Math.max(0, Math.min(100, Math.round((1 - rem) * 100)));
+      const winKey = asText(bucket.window);
+      const winLabel = winKey === "5h" ? "5 ч" : winKey === "weekly" ? "Неделя" : asText(bucket.name) ?? "Лимит";
+      const windowMinutes = winKey === "5h" ? 300 : winKey === "weekly" ? 10080 : undefined;
+      const resetsAt = asText(bucket.reset_time) || undefined;
+      if (usedPercent >= 100) groupExhausted = true;
+      windows.push({
+        id: asText(bucket.id) ?? `${groupLabel}:${winKey ?? windows.length}`,
+        group: groupLabel,
+        label: `${groupLabel} · ${winLabel}`,
+        usedPercent,
+        ...(windowMinutes !== undefined ? { windowMinutes } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
+      });
+    }
+    if (groupExhausted) exhaustedGroups++;
+  }
+
+  if (windows.length === 0) return undefined;
+  const exhausted = groupsWithBuckets > 0 && exhaustedGroups === groupsWithBuckets;
+  const resetPool = windows.filter(w => w.usedPercent >= 100 && w.resetsAt);
+  const resetsAt = (resetPool.length ? resetPool : windows.filter(w => Boolean(w.resetsAt)))
+    .sort((a, b) => Date.parse(a.resetsAt!) - Date.parse(b.resetsAt!))[0]?.resetsAt;
+  const summary = windows
+    .map(w => `${w.label}: ${w.usedPercent}%`)
+    .slice(0, 4)
+    .join(" · ");
+
+  return {
+    exhausted,
+    planType: "Antigravity",
+    summary,
+    ...(resetsAt ? { resetsAt } : {}),
+    windows,
+  };
 }
 
 export class AntigravityChats implements ChatProvider {
   private readonly cachedOptions = new Map<string, Pick<ChatNewResult, "models" | "configOptions">>();
   private latestOptions?: Pick<ChatNewResult, "models" | "configOptions">;
   private readonly sessionModes = new Map<string, PermissionMode>();
+  private readonly pendingBranchPrefix = new Map<string, string>();
   private readonly deckHome: string;
   private readonly includeSynthetic: boolean;
+  private readonly command?: string;
+  private readonly env?: Record<string, string>;
+  private latestQuota?: AgentQuotaInfo;
+  private quotaFetchedAt = 0;
 
   constructor(
     private readonly hub: AntigravityHub,
@@ -97,7 +174,30 @@ export class AntigravityChats implements ChatProvider {
     } else {
       this.deckHome = opts?.deckHome ?? agentDeckHome();
       this.includeSynthetic = Boolean(opts?.syntheticOptions);
+      this.command = opts?.command;
+      this.env = opts?.env;
     }
+  }
+
+  private async refreshQuota(force = false): Promise<AgentQuotaInfo | undefined> {
+    if (!this.command) return undefined;
+    if (!force && this.latestQuota && Date.now() - this.quotaFetchedAt < AGY_QUOTA_TTL_MS) {
+      return this.latestQuota;
+    }
+    try {
+      const out = await probe(this.command, ["usage", "--json"], this.env);
+      if (!out) return this.latestQuota;
+      const start = out.indexOf("{");
+      if (start < 0) return this.latestQuota;
+      const parsed = parseAntigravityUsage(JSON.parse(out.slice(start)));
+      if (parsed) {
+        this.latestQuota = parsed;
+        this.quotaFetchedAt = Date.now();
+      }
+    } catch {
+      // Non-fatal: keep previous quota if CLI call fails.
+    }
+    return this.latestQuota;
   }
 
   private defaultPermissionMode(): PermissionMode {
@@ -165,7 +265,11 @@ export class AntigravityChats implements ChatProvider {
   }
 
   promptPrefix(sessionId: string): string | undefined {
-    return this.currentPermissionMode(sessionId) === "plan" ? PLAN_MODE_PROMPT_PREFIX : undefined;
+    const branchCtx = this.pendingBranchPrefix.get(sessionId);
+    if (branchCtx) this.pendingBranchPrefix.delete(sessionId);
+    const plan = this.currentPermissionMode(sessionId) === "plan" ? PLAN_MODE_PROMPT_PREFIX : "";
+    const combined = `${plan}${branchCtx ?? ""}`;
+    return combined || undefined;
   }
 
   async setPermissionMode(sessionId: string | undefined, mode: PermissionMode, all = false): Promise<void> {
@@ -182,8 +286,9 @@ export class AntigravityChats implements ChatProvider {
     if (sessionId) await this.syncNativeMode(sessionId, mode);
   }
 
-  async options(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings }> {
-    return this.mergeOptions(undefined, this.latestOptions);
+  async options(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
+    const quota = await this.refreshQuota();
+    return { ...this.mergeOptions(undefined, this.latestOptions), ...(quota ? { quota } : {}) };
   }
 
   async setSyntheticOption(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] } | undefined> {
@@ -250,11 +355,45 @@ export class AntigravityChats implements ChatProvider {
     if (loadAgentPrefs(this.deckHome).antigravity?.permissionMode || mode === "plan") {
       await this.syncNativeModeIfPresent(sessionId, mode, opts.configOptions);
     }
+    const quota = await this.refreshQuota();
     return {
       sessionId, cwd: chat.cwd, title: chat.title,
       ...recentHistory(antigravityMessages(updates)),
       ...this.mergeOptions(sessionId, opts),
+      ...(quota ? { quota } : {}),
       ...(this.includeSynthetic ? { permissionMode: mode, autoApprove: mode === "full" || undefined } : {}),
+    };
+  }
+
+  async branch(req: ChatBranchRequest): Promise<ChatOpenResult> {
+    const orig = await this.open(req.chatId);
+    const sliced = sliceMessagesForBranch(orig.messages, req.messageText);
+    const created = await this.new({ cwd: orig.cwd });
+    const origModelOpt = (orig.configOptions ?? []).map(asRecord).find(o => o.id === "model" || o.category === "model");
+    const origModelVal = asText(origModelOpt?.currentValue);
+    if (origModelVal) {
+      await this.hub.request("session/set_config_option", {
+        sessionId: created.sessionId,
+        configId: asText(origModelOpt?.id) ?? "model",
+        value: origModelVal,
+      }).catch(() => undefined);
+    }
+    const branchCtx = formatBranchContext(sliced, orig.title, req.quote);
+    if (branchCtx) this.pendingBranchPrefix.set(created.sessionId, branchCtx);
+    const quota = await this.refreshQuota();
+    return {
+      sessionId: created.sessionId,
+      cwd: orig.cwd,
+      title: `${orig.title || "Чат"} · ветка`,
+      ...recentHistory(sliced),
+      configOptions: created.configOptions ?? orig.configOptions,
+      models: created.models ?? orig.models,
+      ...(quota ? { quota } : {}),
+      permissionMode: created.permissionMode ?? orig.permissionMode,
+      autoApprove: created.autoApprove ?? orig.autoApprove,
+      forkedFrom: req.chatId,
+      ...(req.quote ? { seedQuote: req.quote } : {}),
+      notice: "Создана ветка чата с контекстом до выбранного фрагмента.",
     };
   }
 
@@ -269,9 +408,11 @@ export class AntigravityChats implements ChatProvider {
     if (loadAgentPrefs(this.deckHome).antigravity?.permissionMode || mode === "plan") {
       await this.syncNativeModeIfPresent(created.sessionId, mode, opts.configOptions);
     }
+    const quota = await this.refreshQuota();
     return {
       ...created,
       ...this.mergeOptions(created.sessionId, opts),
+      ...(quota ? { quota } : {}),
       ...(this.includeSynthetic ? { permissionMode: mode, autoApprove: mode === "full" || undefined } : {}),
     };
   }

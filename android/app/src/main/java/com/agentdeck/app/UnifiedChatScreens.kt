@@ -422,30 +422,41 @@ private fun ChatRoomScreen(
                         IconButton(onClick = vm::backToList) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к чатам") }
                     },
                     actions = {
-                        state.quota?.takeIf { it.windows.isNotEmpty() }?.let { quota ->
-                            val mainWin = quota.windows.maxByOrNull { it.usedPercent } ?: quota.windows.first()
-                            val isExhausted = quota.exhausted || mainWin.usedPercent >= 100
-                            val isHigh = mainWin.usedPercent >= 80
-                            Surface(
-                                onClick = { optionsSheet = true },
-                                shape = CircleShape,
-                                color = when {
-                                    isExhausted -> Color(0xFF3B1D1D)
-                                    isHigh -> Color(0xFF362916)
-                                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                            ) {
-                                Text(
-                                    if (isExhausted) "Лимит 0%" else "${mainWin.label} ${mainWin.usedPercent}%",
-                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelSmall,
+                        state.quota?.takeIf { it.windows.isNotEmpty() || !it.creditsBalance.isNullOrBlank() }?.let { quota ->
+                            val mainWin = selectQuotaChipWindow(quota, modelLabel)
+                            val isExhausted = quota.exhausted || (mainWin != null && mainWin.usedPercent >= 100)
+                            val isHigh = mainWin != null && mainWin.usedPercent >= 80
+                            val isBalanceOnly = mainWin == null && !quota.creditsBalance.isNullOrBlank()
+                            val chipLabel = when {
+                                isBalanceOnly -> quota.creditsBalance!!
+                                isExhausted -> "Лимит 0%"
+                                mainWin != null -> shortQuotaChipLabel(mainWin)
+                                else -> ""
+                            }
+                            if (chipLabel.isNotBlank()) {
+                                Surface(
+                                    onClick = { optionsSheet = true },
+                                    shape = CircleShape,
                                     color = when {
-                                        isExhausted -> Color(0xFFFCA5A5)
-                                        isHigh -> Color(0xFFFCD34D)
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        isExhausted -> Color(0xFF3B1D1D)
+                                        isBalanceOnly -> Color(0xFF172E2B)
+                                        isHigh -> Color(0xFF362916)
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
                                     },
-                                    maxLines = 1,
-                                )
+                                ) {
+                                    Text(
+                                        chipLabel,
+                                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when {
+                                            isExhausted -> Color(0xFFFCA5A5)
+                                            isBalanceOnly -> Color(0xFF5EEAD4)
+                                            isHigh -> Color(0xFFFCD34D)
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                         if (permBadge != null) {
@@ -549,6 +560,16 @@ private fun ChatRoomScreen(
                     }
                 }
             }
+            if (!room.readOnly && !room.notice.isNullOrBlank()) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = DeckCardShape, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        room.notice,
+                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (state.error != null && room.sessionId == null && state.online && !state.busy) {
                 TextButton(onClick = vm::refresh) { Text("Повторить открытие") }
             }
@@ -582,7 +603,14 @@ private fun ChatRoomScreen(
                             is ChatDisplayRow.Message -> {
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                                     Box(Modifier.fillMaxWidth(if (row.item.role == "user") .88f else 1f)) {
-                                        ChatRow(row.item, plainAssistant = true)
+                                        ChatRow(
+                                            item = row.item,
+                                            plainAssistant = true,
+                                            onAddContext = if (!room.readOnly) { quote, role -> vm.addContextNote(quote, role) } else null,
+                                            onBranch = if (state.online && !state.busy && !state.prompting) { quote, fullText, role ->
+                                                vm.branchCurrentChat(quote = quote, messageText = fullText, messageRole = role)
+                                            } else null,
+                                        )
                                     }
                                 }
                             }
@@ -606,6 +634,49 @@ private fun ChatRoomScreen(
             if (!room.readOnly) Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = DeckCardShape,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    if (state.contextNotes.isNotEmpty()) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            state.contextNotes.forEachIndexed { idx, note ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            Modifier.width(3.dp).height(30.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(MaterialTheme.colorScheme.primary),
+                                        )
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(
+                                                if (state.contextNotes.size > 1) "Контекст #${idx + 1}" else "Заметка по тексту",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                note.text,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        IconButton(onClick = { vm.removeContextNote(note.id) }, Modifier.size(24.dp)) {
+                                            Icon(Icons.Default.Close, "Убрать заметку", Modifier.size(14.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (attachments.isNotEmpty()) {
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -709,7 +780,7 @@ private fun ChatRoomScreen(
                                 focus.clearFocus()
                                 scope.launch { list.animateScrollToItem(0) }
                             }
-                        }, enabled = ready && (text.isNotBlank() || attachments.isNotEmpty())) {
+                        }, enabled = ready && (text.isNotBlank() || attachments.isNotEmpty() || state.contextNotes.isNotEmpty())) {
                             Icon(Icons.AutoMirrored.Filled.Send, "Отправить")
                         }
                     }
@@ -762,13 +833,16 @@ private fun ModelAndOptionsSheet(
         ) {
             Text("Параметры сессии", style = MaterialTheme.typography.headlineSmall)
 
-            state.quota?.takeIf { it.windows.isNotEmpty() }?.let { quota ->
+            state.quota?.takeIf { it.windows.isNotEmpty() || !it.creditsBalance.isNullOrBlank() }?.let { quota ->
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Лимиты использования", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (quota.windows.isNotEmpty()) "Лимиты использования" else "Баланс аккаунта",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                     quota.planType?.takeIf(String::isNotBlank)?.let { plan ->
                         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             Text(
@@ -781,6 +855,24 @@ private fun ModelAndOptionsSheet(
                 }
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!quota.creditsBalance.isNullOrBlank()) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Доступный баланс", style = MaterialTheme.typography.titleSmall)
+                                    quota.summary?.takeIf(String::isNotBlank)?.let { SecondaryText(it) }
+                                }
+                                Text(
+                                    quota.creditsBalance,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (quota.exhausted) Color(0xFFFCA5A5) else Color(0xFF5EEAD4),
+                                )
+                            }
+                        }
                         quota.windows.forEach { w ->
                             val remaining = (100 - w.usedPercent).coerceAtLeast(0)
                             val barColor = when {

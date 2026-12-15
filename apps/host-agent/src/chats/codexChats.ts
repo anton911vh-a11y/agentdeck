@@ -2,16 +2,16 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isDangerousCommand, isWithinCwd } from "@agentdeck/acp-bridge";
 import type {
-  AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatImageAttachment, ChatMessage, ChatNewRequest,
-  ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
+  AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage,
+  ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
 } from "@agentdeck/protocol";
 import { basename, extname, sep } from "node:path";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { stageAttachments, uploadsDir } from "./attachments.ts";
 import { CodexAppServer, type CodexAppServerOptions } from "./codexAppServer.ts";
 import {
-  asArray, asRecord, asText, isoDate, newestFirst, PERMISSION_MODE_OPTIONS, PLAN_MODE_PROMPT_PREFIX,
-  recentHistory, textBlocks, toolText, type CustomChatBackend,
+  asArray, asRecord, asText, formatBranchContext, isoDate, newestFirst, PERMISSION_MODE_OPTIONS,
+  PLAN_MODE_PROMPT_PREFIX, recentHistory, sliceMessagesForBranch, textBlocks, toolText, type CustomChatBackend,
 } from "./types.ts";
 
 type Update = AcpSessionUpdate["update"];
@@ -292,6 +292,7 @@ export class CodexChats implements CustomChatBackend {
   private readonly sessionPrefs = new Map<string, SessionSettings>();
   private readonly turns = new Map<string, PendingTurn>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
+  private readonly pendingBranchPrefix = new Map<string, string>();
   private readonly deckHome: string;
   private models: CodexModelInfo[] = [];
   private collabModes: CodexCollabMode[] = [];
@@ -889,6 +890,78 @@ export class CodexChats implements CustomChatBackend {
     return this.open(sessionId);
   }
 
+  async branch(req: ChatBranchRequest): Promise<ChatOpenResult> {
+    await this.ensureCatalog();
+    const history = asRecord(await this.server.request("thread/read", { threadId: req.chatId, includeTurns: true }));
+    const thread = asRecord(history.thread);
+    const cwd = asText(thread.cwd);
+    if (!cwd) throw new Error("Codex chat or its workspace was not found");
+    await this.opts.validateCwd?.(cwd);
+    const quota = await this.refreshQuota();
+    const threadModel = asText(thread.model);
+    const rawMessages: ChatMessage[] = [];
+    for (const turn of asArray(thread.turns)) {
+      const turnRec = asRecord(turn);
+      for (const item of asArray(turnRec.items)) {
+        const msg = codexItemMessage(item, this.deckHome);
+        if (msg) rawMessages.push(msg);
+      }
+    }
+    const sliced = sliceMessagesForBranch(rawMessages, req.messageText);
+    const baseTitle = asText(thread.name) || asText(thread.preview)?.slice(0, 120) || "Чат";
+    const branchTitle = `${baseTitle} · ветка`;
+    const pref = this.ensureSessionSettings(req.chatId, { cwd, model: threadModel });
+    const threadOpts = this.threadOptionsFor(pref);
+
+    try {
+      const forked = asRecord(await this.server.request("thread/fork", { threadId: req.chatId, ...threadOpts }));
+      const forkId = asText(asRecord(forked.thread).id);
+      if (forkId) {
+        this.ensureSessionSettings(forkId, { ...pref, cwd });
+        await this.server.request("thread/resume", { threadId: forkId, ...threadOpts });
+        await this.server.request("thread/name/set", { threadId: forkId, name: branchTitle }).catch(() => undefined);
+        this.sessions.add(forkId);
+        for (const other of [...this.sessions]) {
+          if (other !== forkId && !this.turns.has(other)) void this.closeSession(other);
+        }
+        const configOptions = this.optionsFor(forkId);
+        return {
+          sessionId: forkId,
+          cwd,
+          title: branchTitle,
+          ...recentHistory(sliced),
+          forkedFrom: req.chatId,
+          ...(req.quote ? { seedQuote: req.quote } : {}),
+          ...(configOptions.length ? { configOptions } : {}),
+          ...(quota ? { quota } : {}),
+          permissionMode: pref.permissionMode,
+          autoApprove: pref.permissionMode === "full" || undefined,
+          notice: "Создана ветка чата Codex от выбранного фрагмента.",
+        };
+      }
+    } catch {
+      // Fallback to starting a fresh thread seeded with branch context.
+    }
+
+    const created = await this.new({ cwd, model: pref.model });
+    const ctx = formatBranchContext(sliced, baseTitle, req.quote);
+    if (ctx) this.pendingBranchPrefix.set(created.sessionId, ctx);
+    await this.server.request("thread/name/set", { threadId: created.sessionId, name: branchTitle }).catch(() => undefined);
+    return {
+      sessionId: created.sessionId,
+      cwd: created.cwd,
+      title: branchTitle,
+      ...recentHistory(sliced),
+      forkedFrom: req.chatId,
+      ...(req.quote ? { seedQuote: req.quote } : {}),
+      ...(created.configOptions ? { configOptions: created.configOptions } : {}),
+      ...(quota ? { quota } : {}),
+      permissionMode: created.permissionMode,
+      autoApprove: created.autoApprove,
+      notice: "Создана ветка чата Codex с контекстом до выбранного фрагмента.",
+    };
+  }
+
   async new({ cwd, model }: ChatNewRequest, ephemeral = false) {
     await this.ensureCatalog();
     await this.opts.validateCwd?.(cwd);
@@ -953,9 +1026,12 @@ export class CodexChats implements CustomChatBackend {
         return { stopReason: "cancelled" };
       }
       const input = staged.map(block => asRecord(block));
+      const branchCtx = this.pendingBranchPrefix.get(sessionId);
+      if (branchCtx) this.pendingBranchPrefix.delete(sessionId);
       const extraPrefix = [
         pref.permissionMode === "plan" ? PLAN_MODE_PROMPT_PREFIX : "",
         pref.subagentMode === "off" ? "[Do not spawn subagents for this turn.]\n" : "",
+        branchCtx ?? "",
       ].join("");
       if (extraPrefix) {
         const firstText = input.find(item => item.type === "text" && typeof item.text === "string");

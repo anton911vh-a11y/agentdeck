@@ -190,6 +190,7 @@ export interface ChatListResult {
 
 export interface UsageLimitWindow {
   id?: string;
+  group?: string;
   label: string;
   usedPercent: number;
   windowMinutes?: number;
@@ -230,6 +231,15 @@ export interface ChatOpenResult {
   notice?: string;
   /** Set when the chat is a fork created because the original was locked on the desktop. */
   forkedFrom?: string;
+  /** Optional selected text quote carried into a newly branched chat. */
+  seedQuote?: string;
+}
+
+export interface ChatBranchRequest {
+  chatId: string;
+  quote?: string;
+  messageText?: string;
+  messageRole?: string;
 }
 
 export interface WorkspaceBrowseEntry {

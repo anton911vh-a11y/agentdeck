@@ -38,8 +38,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal const val DEFAULT_RELAY = ""
-internal const val APP_VERSION = "0.0.10"
-internal const val APP_VERSION_CODE = 10
+internal const val APP_VERSION = "0.0.11"
+internal const val APP_VERSION_CODE = 11
 internal const val GITHUB_REPO = "anton911vh-a11y/agentdeck"
 private val Context.settingsStore by preferencesDataStore("agentdeck")
 private val sessionKey = stringPreferencesKey("credentials")

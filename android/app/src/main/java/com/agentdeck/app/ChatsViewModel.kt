@@ -35,6 +35,12 @@ private fun permissionModeFrom(options: List<ConfigOption>, explicit: String?, a
         ?: normalizePermissionModeId(explicit)
         ?: if (autoApprove) "full" else null
 
+internal data class ContextNote(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val text: String,
+    val role: String? = null,
+)
+
 internal data class ChatsState(
     val hosts: List<Host> = emptyList(),
     val agents: List<ChatAgent> = emptyList(),
@@ -43,6 +49,7 @@ internal data class ChatsState(
     val chats: List<ChatSummary>? = null,
     val room: ChatRoom? = null,
     val conversation: Conversation = Conversation(),
+    val contextNotes: List<ContextNote> = emptyList(),
     val knownModels: List<Choice> = emptyList(),
     val defaultOptions: List<ConfigOption> = emptyList(),
     val subagentSettings: SubagentSettings? = null,
@@ -337,7 +344,7 @@ internal class ChatsViewModel(
     fun open(chat: ChatSummary) {
         val active = readyLink() ?: return
         val room = ChatRoom(chat.id, chat.displayTitle, chat.cwd, model = chat.model)
-        mutable.update { it.copy(room = room, conversation = Conversation(), gitSummary = null, gitError = null) }
+        mutable.update { it.copy(room = room, conversation = Conversation(), contextNotes = emptyList(), gitSummary = null, gitError = null) }
         act(active) { openRoom(active, room) }
     }
 
@@ -358,6 +365,41 @@ internal class ChatsViewModel(
                 applySnapshot(active, room.copy(chatId = snapshot.sessionId), snapshot)
             }
         }
+    }
+
+    fun branchCurrentChat(quote: String? = null, messageText: String? = null, messageRole: String? = null) {
+        val active = readyLink() ?: return
+        val room = mutable.value.room ?: return
+        val targetChatId = room.sessionId ?: room.chatId
+        val cleanQuote = quote?.trim()?.takeIf(String::isNotEmpty)?.take(1500)
+        act(active) {
+            repository.branch(active.peer, targetChatId, cleanQuote, messageText, messageRole) { snapshot ->
+                applySnapshot(active, room.copy(chatId = snapshot.sessionId), snapshot)
+                val seed = snapshot.seedQuote?.trim()?.takeIf(String::isNotEmpty) ?: cleanQuote
+                mutable.update { state ->
+                    state.copy(
+                        contextNotes = if (seed != null) listOf(ContextNote(text = seed, role = messageRole)) else emptyList(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun addContextNote(rawText: String, role: String? = null) {
+        val clean = rawText.trim().take(1500)
+        if (clean.isEmpty()) return
+        mutable.update { state ->
+            if (state.contextNotes.any { it.text == clean }) return@update state
+            state.copy(contextNotes = (state.contextNotes + ContextNote(text = clean, role = role)).takeLast(6))
+        }
+    }
+
+    fun removeContextNote(id: String) {
+        mutable.update { state -> state.copy(contextNotes = state.contextNotes.filterNot { it.id == id }) }
+    }
+
+    fun clearContextNotes() {
+        mutable.update { state -> state.copy(contextNotes = emptyList()) }
     }
 
     fun takeoverCurrentChat() {
@@ -429,7 +471,7 @@ internal class ChatsViewModel(
         DeckKeepAliveService.setRunning(container.context, false)
         mutable.update {
             it.copy(
-                room = null, conversation = Conversation(), busy = false, prompting = false,
+                room = null, conversation = Conversation(), contextNotes = emptyList(), busy = false, prompting = false,
                 stopping = false, error = null, gitSummary = null, gitError = null,
             )
         }
@@ -440,7 +482,20 @@ internal class ChatsViewModel(
         val active = readyLink() ?: return false
         val room = mutable.value.room ?: return false
         val id = room.sessionId ?: return false
-        if (room.readOnly || (text.isBlank() && attachments.isEmpty())) return false
+        val notes = mutable.value.contextNotes
+        if (room.readOnly || (text.isBlank() && attachments.isEmpty() && notes.isEmpty())) return false
+        val composedPromptText = buildString {
+            if (notes.isNotEmpty()) {
+                notes.forEachIndexed { idx, note ->
+                    if (idx > 0) append("\n\n")
+                    val header = if (notes.size > 1) "Выделенный фрагмент #${idx + 1}:" else "Выделенный фрагмент:"
+                    append(header).append("\n")
+                    note.text.lines().forEach { line -> append("> ").append(line).append("\n") }
+                }
+                if (text.isNotBlank()) append("\n")
+            }
+            append(text.trim())
+        }.trim()
         val chatImages = attachments.mapNotNull { item ->
             if (item.isImage && !item.base64Data.isNullOrBlank()) {
                 ChatImage(item.id, item.base64Data, item.mimeType, item.name)
@@ -448,7 +503,7 @@ internal class ChatsViewModel(
         }
         val nonImageAttachments = attachments.filterNot { it.isImage && !it.base64Data.isNullOrBlank() }
         val displayUserText = buildString {
-            if (text.isNotBlank()) append(text)
+            if (composedPromptText.isNotBlank()) append(composedPromptText)
             if (nonImageAttachments.isNotEmpty()) {
                 if (isNotEmpty()) append("\n")
                 append(nonImageAttachments.joinToString(" ") { "[Файл: ${it.name}]" })
@@ -456,14 +511,14 @@ internal class ChatsViewModel(
         }
         mutable.update {
             it.copy(
-                prompting = true, error = null,
+                prompting = true, error = null, contextNotes = emptyList(),
                 conversation = it.conversation.appendText(displayUserText, "user", images = chatImages).copy(stopReason = null),
             )
         }
         DeckKeepAliveService.setRunning(container.context, true, "${mutable.value.agent?.appName ?: "Агент"}: ${room.title}")
         active.prompt = active.scope.launch {
             try {
-                repository.prompt(active.peer, id, text, attachments) { result ->
+                repository.prompt(active.peer, id, composedPromptText, attachments) { result ->
                     if (link === active && mutable.value.room?.sessionId == id) {
                         val sel = mutable.value.selected
                         val stop = result.str("stopReason")

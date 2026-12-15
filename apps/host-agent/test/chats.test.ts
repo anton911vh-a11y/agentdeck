@@ -7,11 +7,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AcpHub, type AcpSessionUpdateParams } from "@agentdeck/acp-bridge";
 import { parseJsonRpcLine, type AgentInfo, type TunnelFrame } from "@agentdeck/protocol";
 import { AcpManager } from "../src/acpManager.ts";
-import { AntigravityChats, antigravityMessages } from "../src/chats/antigravityChats.ts";
+import { AntigravityChats, antigravityMessages, parseAntigravityUsage } from "../src/chats/antigravityChats.ts";
 import { stageAttachments } from "../src/chats/attachments.ts";
 import { ClaudeChats, parseClaudeLines } from "../src/chats/claudeChats.ts";
 import { CodexChats } from "../src/chats/codexChats.ts";
-import { DshChats, parseDshLog } from "../src/chats/dshChats.ts";
+import { DshChats, parseDshCredentialsGrant, parseDshLog, parseDshUserSummary } from "../src/chats/dshChats.ts";
 import { buildDshOverlayPatch, parseDesktopDshCatalog } from "../src/dshAgent.ts";
 
 let home: string;
@@ -115,14 +115,67 @@ it("groups Antigravity chunks, ignores bookkeeping, and merges tool updates by c
     { role: "user", text: "Check photo", images: [{ data: "AQID", mimeType: "image/png" }] },
   ]);
   const hub = {
-    request: vi.fn(async () => ({ sessions: [{ sessionId: "agy", cwd: home, title: "Chat", updatedAt: "2026-01-01" }] })),
+    request: vi.fn(async (method: string) => method === "session/new"
+      ? { sessionId: "agy-branch", configOptions: [] }
+      : { sessions: [{ sessionId: "agy", cwd: home, title: "Chat", updatedAt: "2026-01-01" }] }),
     loadSession: vi.fn(async () => ({ result: { configOptions: [], models: { currentModelId: "gemini" } }, updates })),
   };
-  expect(await new AntigravityChats(hub).open("agy")).toMatchObject({
+  const agy = new AntigravityChats(hub);
+  expect(await agy.open("agy")).toMatchObject({
     sessionId: "agy", cwd: home, title: "Chat", messages: antigravityMessages(updates), configOptions: [],
     models: { currentModelId: "gemini" },
   });
   expect(hub.loadSession).toHaveBeenCalledWith("agy", home);
+
+  const branched = await agy.branch({ chatId: "agy", quote: "One two", messageText: "One two" });
+  expect(branched).toMatchObject({ sessionId: "agy-branch", forkedFrom: "agy", seedQuote: "One two" });
+  expect(agy.promptPrefix("agy-branch")).toContain("One two");
+
+  const agyQuota = parseAntigravityUsage({
+    command: {
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-5h", window: "5h", remaining_fraction: 0.29, reset_time: "2026-12-15T14:00:39Z" },
+              { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.13, reset_time: "2026-12-20T09:55:34Z" },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [{ id: "3p-weekly", window: "weekly", remaining_fraction: 0.07, reset_time: "2026-12-16T22:10:35Z" }],
+          },
+        ],
+      },
+    },
+  });
+  expect(agyQuota).toMatchObject({
+    exhausted: false,
+    planType: "Antigravity",
+    windows: [
+      { group: "Gemini", label: "Gemini · 5 ч", usedPercent: 71 },
+      { group: "Gemini", label: "Gemini · Неделя", usedPercent: 87 },
+      { group: "Claude/GPT", label: "Claude/GPT · Неделя", usedPercent: 93 },
+    ],
+  });
+
+  const grant = parseDshCredentialsGrant('version: 1\nrecords:\n  deepseek-account-platform/default:\n    token: "tok-123"\n    issuer: "https://platform.deepseek.com"\n');
+  expect(grant).toEqual({ token: "tok-123", issuer: "https://platform.deepseek.com" });
+  const dshQuota = parseDshUserSummary({
+    data: {
+      biz_data: {
+        normal_wallets: [{ currency: "USD", balance: "7.152" }],
+        bonus_wallets: [{ currency: "USD", balance: "0" }],
+        total_costs: [{ currency: "USD", amount: "12.848" }],
+      },
+    },
+  });
+  expect(dshQuota).toMatchObject({
+    exhausted: false,
+    creditsBalance: "$7.15",
+    summary: "Баланс DeepSeek: $7.15 · потрачено $12.85",
+  });
 });
 
 const codexFixture = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));

@@ -7,8 +7,8 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import type {
-  AcpInitializeResult, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall,
-  PermissionMode, SubagentSettings,
+  AcpInitializeResult, ChatBranchRequest, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatOpenResult,
+  ChatSummary, ChatToolCall, PermissionMode, SubagentSettings,
 } from "@agentdeck/protocol";
 import type { Logger } from "@agentdeck/acp-bridge";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
@@ -16,7 +16,7 @@ import { detached, prepareSpawn, stopChild } from "../util.ts";
 import { stageAttachments, uploadsDir } from "./attachments.ts";
 import {
   asArray, asRecord, asText, isoDate, isTemporaryCwd, newestFirst, PERMISSION_MODE_OPTIONS,
-  recentHistory, toolText, type CustomChatBackend, type UpdateCallback,
+  recentHistory, sliceMessagesForBranch, toolText, type CustomChatBackend, type UpdateCallback,
 } from "./types.ts";
 
 export type ClaudePermissionMode = PermissionMode;
@@ -213,6 +213,7 @@ export class ClaudeChats implements CustomChatBackend {
   private readonly sessionPrefs = new Map<string, ClaudeSessionPref>();
   private readonly activeRuns = new Map<string, ActiveRun>();
   private readonly observedModels = new Set<string>();
+  private readonly forkParents = new Map<string, string>();
 
   constructor(
     private readonly opts: ClaudeChatsOptions,
@@ -439,6 +440,28 @@ export class ClaudeChats implements CustomChatBackend {
     };
   }
 
+  async branch(req: ChatBranchRequest): Promise<ChatOpenResult> {
+    const orig = await this.open(req.chatId);
+    const sliced = sliceMessagesForBranch(orig.messages, req.messageText);
+    const forkId = randomUUID();
+    const origPref = this.ensurePref(req.chatId, { cwd: orig.cwd });
+    this.ensurePref(forkId, { ...origPref, cwd: orig.cwd });
+    this.forkParents.set(forkId, req.chatId);
+    this.freshSessions.delete(forkId);
+    return {
+      sessionId: forkId,
+      cwd: orig.cwd,
+      title: `${orig.title || "Чат"} · ветка`,
+      ...recentHistory(sliced),
+      configOptions: this.optionsFor(forkId),
+      permissionMode: origPref.permissionMode,
+      autoApprove: origPref.permissionMode === "full" || undefined,
+      forkedFrom: req.chatId,
+      ...(req.quote ? { seedQuote: req.quote } : {}),
+      notice: "Создана ветка чата Claude Code от выбранного фрагмента.",
+    };
+  }
+
   async new({ cwd, model }: ChatNewRequest): Promise<{
     sessionId: string; cwd: string; configOptions?: unknown[]; permissionMode?: PermissionMode; autoApprove?: boolean;
   }> {
@@ -466,13 +489,16 @@ export class ClaudeChats implements CustomChatBackend {
     const { blocks, stagedPaths } = await stageAttachments(this.deckHome, rawBlocks, "claude");
     const hasImages = blocks.some(b => asRecord(b).type === "image");
 
+    const forkParent = this.forkParents.get(sessionId);
     const isFresh = this.freshSessions.has(sessionId);
     const args = [
       "-p",
       "--output-format", "stream-json",
       "--verbose",
       "--include-partial-messages",
-      ...(isFresh ? ["--session-id", sessionId] : ["--resume", sessionId]),
+      ...(forkParent
+        ? ["--resume", forkParent, "--fork-session", "--session-id", sessionId]
+        : isFresh ? ["--session-id", sessionId] : ["--resume", sessionId]),
     ];
     if (pref.model) args.push("--model", pref.model);
     if (pref.permissionMode === "full") {
@@ -506,6 +532,7 @@ export class ClaudeChats implements CustomChatBackend {
       windowsVerbatimArguments: prepared.windowsVerbatimArguments,
     });
     this.freshSessions.delete(sessionId);
+    this.forkParents.delete(sessionId);
 
     const active: ActiveRun = { child, cancelled: false };
     this.activeRuns.set(sessionId, active);

@@ -72,6 +72,9 @@ input[type=text],input[type=password],input[type=email]{width:100%;background:va
 .thumb-x{position:absolute;top:2px;right:2px;width:18px;height:18px;border-radius:999px;border:none;background:rgba(13,14,18,.82);color:#fff;cursor:pointer;line-height:18px;padding:0;font-size:12px}
 .msg-imgs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px}
 .msg-img{max-width:240px;max-height:200px;border-radius:10px;object-fit:cover;border:1px solid var(--line);display:block}
+.msg-actions{display:flex;gap:6px;margin-top:4px;opacity:.75}
+.msg-actions .btn{font-size:11.5px;padding:2px 7px;border-radius:8px}
+.note-card{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:10px;background:#1B1F2E;border-left:3px solid var(--accent);font-size:12.5px}
 .hidden{display:none!important}
 </style>
 </head>
@@ -85,7 +88,7 @@ export const WEB_CLIENT_JS = `if ('serviceWorker' in navigator) { navigator.serv
 const TOKEN_KEY = 'ad_tokens';
 const S = {
   user: null, accessToken: '', refreshToken: '', hosts: [], hostId: '', agentId: '',
-  chats: [], room: null, items: [], options: [], quota: null, approvals: [], attachments: [],
+  chats: [], room: null, items: [], options: [], quota: null, notes: [], approvals: [], attachments: [],
   ws: null, rpcId: 0, pending: new Map(), busy: false, prompting: false, err: '',
 };
 const el = id => document.getElementById(id);
@@ -241,6 +244,7 @@ function applyOpenedRoom(r) {
   S.room = r;
   S.options = r.configOptions || S.options;
   if (r.quota) S.quota = r.quota;
+  S.notes = r.seedQuote ? [r.seedQuote] : [];
   S.items = (r.messages || []).flatMap(m => {
     const out = [];
     if (m.thinking) out.push({ role: 'thinking', text: m.thinking });
@@ -286,6 +290,21 @@ async function forkChat() {
   S.busy = false; render();
 }
 
+async function branchChat(quote, messageText, messageRole) {
+  if (!S.room) return;
+  S.busy = true; S.err = ''; render();
+  try {
+    const r = await rpc('x/chats/branch', {
+      chatId: S.room.sessionId,
+      ...(quote ? { quote } : {}),
+      ...(messageText ? { messageText } : {}),
+      ...(messageRole ? { messageRole } : {}),
+    });
+    applyOpenedRoom(r);
+  } catch (e) { S.err = e.message; }
+  S.busy = false; render();
+}
+
 async function createChat() {
   const host = S.hosts.find(x => x.id === S.hostId);
   const agent = host?.agents?.find(x => x.id === S.agentId);
@@ -304,8 +323,11 @@ async function createChat() {
 
 async function sendPrompt() {
   const box = el('msgBox');
-  const txt = (box?.value || '').trim();
-  if ((!txt && !S.attachments.length) || !S.room || S.room.readOnly || S.prompting) return;
+  const rawTxt = (box?.value || '').trim();
+  if ((!rawTxt && !S.attachments.length && !S.notes.length) || !S.room || S.room.readOnly || S.prompting) return;
+  const noteBlock = S.notes.map((n, i) => (S.notes.length > 1 ? 'Выделенный фрагмент #' + (i + 1) + ':\\n' : 'Выделенный фрагмент:\\n')
+    + String(n).split('\\n').map(l => '> ' + l).join('\\n')).join('\\n\\n');
+  const txt = [noteBlock, rawTxt].filter(Boolean).join('\\n\\n');
   const blocks = [];
   if (txt) blocks.push({ type: 'text', text: txt });
   for (const a of S.attachments) {
@@ -316,7 +338,7 @@ async function sendPrompt() {
   const fileLabels = S.attachments.filter(a => !a.isImage).map(a => '[Файл: ' + a.name + ']').join(' ');
   const userText = [txt, fileLabels].filter(Boolean).join('\\n');
   S.items.push({ role: 'user', text: userText, images: imgList });
-  box.value = ''; S.attachments = []; S.prompting = true; render();
+  box.value = ''; S.attachments = []; S.notes = []; S.prompting = true; render();
   try {
     const res = await rpc('session/prompt', { sessionId: S.room.sessionId, prompt: blocks });
     if (res && res.quota) S.quota = res.quota;
@@ -400,13 +422,16 @@ function render() {
         + (S.room.canFork ? '<button class="btn" data-action="fork-chat">Продолжить в копии</button>' : '')
         + '</div></div>';
     }
-    S.items.forEach(it => {
+    S.items.forEach((it, idx) => {
       if (it.role === 'tool') body += '<div class="tool"><b>' + esc(it.title) + '</b> <span class="muted">' + esc(it.status) + '</span>' + (it.detail ? '<pre>' + esc(it.detail) + '</pre>' : '') + '</div>';
       else {
         const imgsHtml = (it.images && it.images.length)
           ? '<div class="msg-imgs">' + it.images.map(img => '<img class="msg-img" src="data:' + esc(img.mimeType || 'image/jpeg') + ';base64,' + esc(img.data) + '" alt="' + esc(img.name || 'Фото') + '" />').join('') + '</div>'
           : '';
-        body += '<div class="msg ' + esc(it.role) + '">' + imgsHtml + esc(it.text) + '</div>';
+        const acts = (it.role === 'assistant' && it.text)
+          ? '<div class="msg-actions"><button type="button" class="btn" data-action="quote-msg" data-idx="' + idx + '">В контекст</button><button type="button" class="btn" data-action="branch-msg" data-idx="' + idx + '">Форк</button></div>'
+          : '';
+        body += '<div class="msg ' + esc(it.role) + '">' + imgsHtml + esc(it.text) + acts + '</div>';
       }
     });
   }
@@ -417,16 +442,20 @@ function render() {
     + '<select data-change="host-select">' + hostOpts + '</select>'
     + '<select data-change="agent-select">' + agentOpts + '</select>'
     + '<div class="grow"></div>'
-    + (S.quota && S.quota.windows && S.quota.windows.length
-      ? '<span class="pill"' + (S.quota.exhausted ? ' style="border-color:#5E272A;color:var(--err)"' : '') + '>'
-        + esc(S.quota.exhausted ? 'Лимит 0%' : (S.quota.windows[0].label + ' ' + S.quota.windows[0].usedPercent + '%'))
+    + (S.quota && ((S.quota.windows && S.quota.windows.length) || S.quota.creditsBalance)
+      ? '<span class="pill"' + (S.quota.exhausted ? ' style="border-color:#5E272A;color:var(--err)"' : (S.quota.creditsBalance && !(S.quota.windows && S.quota.windows.length) ? ' style="border-color:#1E4D45;color:#5EEAD4"' : '')) + ' title="' + esc(S.quota.summary || '') + '">'
+        + esc((S.quota.windows && S.quota.windows.length)
+          ? (S.quota.exhausted ? 'Лимит 0%' : (S.quota.windows[0].label + ' ' + S.quota.windows[0].usedPercent + '%'))
+          : S.quota.creditsBalance)
         + '</span>'
       : '')
     + (S.room ? '<button class="btn ' + (S.room.autoApprove ? 'ok' : '') + '" data-action="toggle-auto">' + (S.room.autoApprove ? 'Авто ✓' : 'Права') + '</button>' : '')
     + '<button class="btn" data-action="logout">Выйти</button></div>'
     + '<div class="main" id="main">' + body + '</div>'
     + (S.room && !S.room.readOnly
-      ? '<div class="composer"><div class="row">'
+      ? '<div class="composer">'
+        + S.notes.map((n, i) => '<div class="note-card"><div class="grow">' + esc(n.slice(0, 180)) + '</div><button type="button" class="btn inline-x" data-action="remove-note" data-idx="' + i + '">×</button></div>').join('')
+        + '<div class="row">'
         + (modelOpt ? '<select data-change="model-select" data-config-id="' + esc(modelOpt.id) + '">' + modelChoices.map(m => '<option value="' + esc(m.value) + '"' + (m.value === modelOpt.currentValue ? ' selected' : '') + '>' + esc(m.name) + '</option>').join('') + '</select>' : '')
         + '<label class="btn">+ Файл<input type="file" multiple hidden data-change="attach-files" /></label>'
         + S.attachments.map((a, i) => a.isImage
@@ -484,6 +513,25 @@ appRoot.addEventListener('click', async ev => {
       case 'fork-chat':
         await forkChat();
         break;
+      case 'quote-msg': {
+        const idx = Number(target.getAttribute('data-idx'));
+        const sel = String(window.getSelection?.()?.toString() || '').trim();
+        const txt = sel || (S.items[idx]?.text || '').slice(0, 600);
+        if (txt && !S.notes.includes(txt)) { S.notes.push(txt); render(); }
+        break;
+      }
+      case 'branch-msg': {
+        const idx = Number(target.getAttribute('data-idx'));
+        const sel = String(window.getSelection?.()?.toString() || '').trim();
+        const item = S.items[idx];
+        if (item) await branchChat(sel || item.text.slice(0, 600), item.text, item.role);
+        break;
+      }
+      case 'remove-note': {
+        const idx = Number(target.getAttribute('data-idx'));
+        if (!Number.isNaN(idx)) { S.notes.splice(idx, 1); render(); }
+        break;
+      }
       case 'answer-perm': {
         const idx = Number(target.getAttribute('data-idx'));
         const opt = target.getAttribute('data-opt') || null;
