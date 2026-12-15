@@ -82,7 +82,7 @@ export function agentDeckHome(): string {
 }
 
 export function defaultWorkspaces(home = homedir(), cwd = process.cwd()): string[] {
-  return [...new Set([home, join(home, "Documents"), join(home, "Desktop"), join(home, "Projects"), cwd])];
+  return [...new Set([join(home, "Documents"), join(home, "Desktop"), join(home, "Projects"), ...(cwd !== home ? [cwd] : [])])];
 }
 
 function sleepSync(ms: number): void {

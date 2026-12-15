@@ -57,4 +57,57 @@ class WireTest {
         assertEquals("Входные токены 7", chat.usage)
         assertEquals(listOf(ConfigOption("model", "Модель", "a", listOf(Choice("a", "А")))), chat.options)
     }
+
+    @Test fun validatesRelaySecurityDeployInputsAndErrorLabels() {
+        assertEquals("Ошибка выполнения", stopLabel("error"))
+
+        assertEquals("https://relay.example.com:8444", relayOrigin("https://relay.example.com:8444/"))
+        assertEquals("http://localhost:8787", relayOrigin("http://localhost:8787"))
+        assertEquals("http://192.168.1.5:8787", relayOrigin("http://192.168.1.5:8787"))
+        assertThrows(RelayError::class.java) { relayOrigin("http://relay.example.com:8787") }
+
+        assertEquals("203.0.113.10", validateDeployHost("203.0.113.10"))
+        assertEquals("relay.example.com", validateDeployHost(" relay.example.com "))
+        assertThrows(RelayError::class.java) { validateDeployHost("bad host; rm -rf /") }
+        assertEquals("root", validateSshUsername(""))
+        assertThrows(RelayError::class.java) { validateSshUsername("root;whoami") }
+        assertEquals("relay.example.com", validateDeployDomain("relay.example.com"))
+        assertThrows(RelayError::class.java) { validateDeployDomain("evil.com\nInjected") }
+
+        assertEquals("0.0.9", sanitizeVersionTag("v0.0.9"))
+        assertNull(sanitizeVersionTag("../evil"))
+        val validVer = parseServerVersion(
+            parseJson("""{"appVersion":"v0.0.9","apkUrl":"/download/agentdeck.apk","apkSha256":"${"a".repeat(64)}"}""")!!,
+            "https://relay.example.com:8444",
+        )
+        assertEquals("https://relay.example.com:8444/download/agentdeck.apk", validVer?.downloadUrl)
+        assertNull(parseServerVersion(
+            parseJson("""{"appVersion":"0.0.9","apkUrl":"http://evil.example/a.apk"}""")!!,
+            "https://relay.example.com:8444",
+        ))
+    }
+
+    @Test fun parsesAgentQuotaAndFormatsResetTimes() {
+        val quota = parseAgentQuota(parseJson("""{
+            "exhausted": true,
+            "planType": "plus",
+            "summary": "Лимит Codex исчерпан",
+            "resetsAt": "2026-12-15T12:23:00Z",
+            "windows": [
+                {"label": "5 ч", "usedPercent": 100, "windowMinutes": 300, "resetsAt": "2026-12-15T12:23:00Z"},
+                {"label": "Неделя", "usedPercent": 63, "windowMinutes": 10080, "resetsAt": "2026-12-19T10:34:00Z"}
+            ]
+        }"""))
+        assertNotNull(quota)
+        assertTrue(quota!!.exhausted)
+        assertEquals("plus", quota.planType)
+        assertEquals(2, quota.windows.size)
+        assertEquals("5 ч", quota.windows[0].label)
+        assertEquals(100, quota.windows[0].usedPercent)
+
+        val zone = java.time.ZoneId.of("Europe/Moscow")
+        val now = java.time.Instant.parse("2026-12-15T09:00:00Z") // 12:00 MSK
+        assertEquals("в 15:23 (через 3 ч 23 мин)", formatQuotaReset("2026-12-15T12:23:00Z", now, zone))
+        assertEquals("19 дек. в 13:34 (через 4 дн. 1 ч)", formatQuotaReset("2026-12-19T10:34:00Z", now, zone))
+    }
 }

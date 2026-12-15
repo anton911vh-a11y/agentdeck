@@ -15,6 +15,7 @@ interface TunnelHandlers {
   frame(frame: TunnelFrame, send: SendFrame, route: UiRoute): void | Promise<void>;
   state(state: TunnelState): void;
   disconnect(): void;
+  isPortAllowed?: (port: number) => boolean;
 }
 
 export class Tunnel {
@@ -74,7 +75,7 @@ export class Tunnel {
     const send: SendFrame = frame => {
       if (!this.stopped && this.socket === socket && socket.readyState === WebSocket.OPEN) this.write(socket, frame);
     };
-    const proxy = new LocalProxy(send, () => socket.bufferedAmount);
+    const proxy = new LocalProxy(send, () => socket.bufferedAmount, this.handlers.isPortAllowed);
     let route: UiRoute | undefined;
     let lastActivity = Date.now();
     socket.on("open", () => {

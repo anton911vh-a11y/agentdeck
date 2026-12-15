@@ -15,8 +15,14 @@ import { DshChats, parseDshLog } from "../src/chats/dshChats.ts";
 import { buildDshOverlayPatch, parseDesktopDshCatalog } from "../src/dshAgent.ts";
 
 let home: string;
-beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "agentdeck-chats-test-")); });
-afterEach(async () => { await rm(home, { recursive: true, force: true }); });
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "agentdeck-chats-test-"));
+  vi.stubEnv("AGENTDECK_HOME", home);
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(home, { recursive: true, force: true });
+});
 
 const text = (value: string) => ({ type: "text", text: value });
 const frame = (...events: unknown[]) => zstdCompressSync(events.map(event => JSON.stringify(event)).join("\n") + "\n");
@@ -120,6 +126,11 @@ it("maps Codex history and streaming items and correlates completed, failed and 
   const codex = new CodexChats({ command: codexFixture, cwd: home }, updates);
   try {
     expect(await codex.initialize()).toMatchObject({ protocolVersion: 1 });
+    expect((await codex.options()).quota).toMatchObject({
+      exhausted: false,
+      planType: "plus",
+      windows: [{ label: "5 ч", usedPercent: 42 }, { label: "Неделя", usedPercent: 63 }],
+    });
     expect((await codex.list()).map(chat => chat.id)).toEqual(["recorded", "older"]);
     const open = await codex.open("recorded");
     expect(open.messages).toMatchObject([
@@ -128,6 +139,11 @@ it("maps Codex history and streaming items and correlates completed, failed and 
       { tools: [{ name: "fileChange", input: "file.txt", output: "+line" }] },
       { tools: [{ name: "mcpToolCall", title: "test/read", output: "result" }] },
       { role: "assistant", text: "Answer" },
+    ]);
+    const olderOpen = await codex.open("older");
+    expect(olderOpen.messages).toMatchObject([
+      { role: "user", text: "как дела" },
+      { role: "assistant", text: expect.stringContaining("⚠️ Превышен лимит запросов") },
     ]);
     const { sessionId } = await codex.new({ cwd: home });
     expect(await codex.prompt(sessionId, "prompt")).toEqual({ stopReason: "end_turn" });
@@ -138,13 +154,22 @@ it("maps Codex history and streaming items and correlates completed, failed and 
       [sessionId, { sessionUpdate: "agent_message_chunk", content: text("O") }],
       [sessionId, { sessionUpdate: "agent_message_chunk", content: text("K") }],
     ]);
-    expect(await codex.prompt(sessionId, "fail")).toEqual({ stopReason: "error" });
+    expect(await codex.prompt(sessionId, "fail")).toMatchObject({ stopReason: "error" });
     const waiting = codex.prompt(sessionId, "wait");
     await codex.cancel(sessionId);
     expect(await waiting).toEqual({ stopReason: "cancelled" });
     await expect(codex.prompt(sessionId, "crash")).rejects.toThrow("exited");
     expect((await codex.list()).map(chat => chat.id)).toEqual(["recorded", "older"]);
-    await expect(codex.prompt(sessionId, "prompt")).rejects.toThrow("Open the Codex chat");
+    expect(await codex.prompt(sessionId, "prompt")).toEqual({ stopReason: "end_turn" });
+    await expect(codex.prompt("nonexistent-thread", "prompt")).rejects.toThrow();
+    const quotaFail = await codex.prompt(sessionId, "quota-fail");
+    expect(quotaFail.stopReason).toBe("error");
+    expect(quotaFail.quota?.exhausted).toBe(true);
+    expect(quotaFail.error).toContain("Превышен лимит запросов");
+    expect(quotaFail.error).toContain("5 ч: 100%");
+    expect(quotaFail.error).toContain("Лимит обновится");
+    expect(updates.mock.calls.some(([, u]) => String((u as any).content?.text ?? "").includes("Превышен лимит запросов"))).toBe(true);
+    await expect(codex.closeSession(sessionId)).resolves.toBeUndefined();
   } finally {
     await codex.stop();
   }
@@ -298,6 +323,70 @@ it("caches DSH configOptions, forks locked chats natively and via fallback, and 
   const updatedSub = await dsh.updateSubagentSettings({ enabled: true, allowedModels: [{ provider: "sber", model: "GigaChat-3-Ultra" }] });
   expect(updatedSub.enabled).toBe(true);
   expect(updatedSub.allowedModels).toEqual([{ provider: "sber", model: "GigaChat-3-Ultra" }]);
+});
+
+it("persists DSH phone copies across provider instances, uses active fast-path, retries after stopping Web UI, and sets canTakeover", async () => {
+  const cache = join(home, "storages", "session_projcache", "sessions");
+  const sessions = join(home, "sessions", "desktop-workspace", "orig-chat");
+  await Promise.all([mkdir(cache, { recursive: true }), mkdir(join(home, "storages"), { recursive: true }), mkdir(sessions, { recursive: true })]);
+  await Promise.all([
+    writeFile(join(home, "storages", "workspace.json"), JSON.stringify({ tables: { workspaces: {
+      project: { path: home, title: "Project", updatedAt: "2026-01-01T00:00:00.000Z", sessionIds: ["orig-chat"] },
+    } } })),
+    writeFile(join(cache, "orig-chat.json"), JSON.stringify({
+      record: { rows: { title: { val: "Orig" }, workingDirectory: { val: home }, sessionListMetadata: { val: { lastPromptAt: 5000, blank: false } } } },
+    })),
+    writeFile(join(sessions, "session.v4.jsonl.zstd"), frame(
+      { type: "session", version: 4, id: "orig-chat", cwd: home },
+      user("Hello desktop"),
+    )),
+  ]);
+
+  let webLocked = true;
+  let activeSet = new Set<string>();
+  const stopWebUi = vi.fn(async () => { webLocked = false; });
+  const hub = {
+    request: vi.fn(async () => ({ sessionId: "created-phone" })),
+    resumeSession: vi.fn(async (id: string) => {
+      if (id === "orig-chat" && webLocked) throw new Error("Session is locked by web");
+      activeSet.add(id);
+      return { configOptions: [{ id: "model", currentValue: '["deepseek-account","deepseek-flash"]', options: [{ value: '["deepseek-account","deepseek-flash"]', name: "Flash" }] }] };
+    }),
+    isSessionActive: vi.fn((id: string) => activeSet.has(id)),
+    setSessionPermissionMode: vi.fn(),
+    setDefaultPermissionMode: vi.fn(),
+    getSessionPermissionMode: vi.fn(() => "ask_major" as const),
+  };
+
+  // First provider opens after auto-stopping Web UI
+  const dsh1 = new DshChats(hub, home, { deckHome: home, syntheticOptions: true, stopWebUi });
+  const unlocked = await dsh1.open("orig-chat");
+  expect(stopWebUi).toHaveBeenCalledTimes(1);
+  expect(unlocked.readOnly).toBeUndefined();
+
+  // Active fast-path avoids another resumeSession RPC
+  const fast = await dsh1.open("orig-chat");
+  expect(fast.readOnly).toBeUndefined();
+  expect(hub.resumeSession).toHaveBeenCalledTimes(2);
+
+  // Fork and verify a brand-new DshChats instance lists and opens the fork persistently
+  const forked = await dsh1.fork("orig-chat");
+  const dsh2 = new DshChats(hub, home, { deckHome: home, syntheticOptions: true });
+  const listed = await dsh2.list();
+  expect(listed.some(c => c.id === forked.sessionId)).toBe(true);
+  activeSet.clear();
+  const reopenedFork = await dsh2.open(forked.sessionId);
+  expect(reopenedFork.sessionId).toBe(forked.sessionId);
+
+  // Locked chat without unlockable WebUI sets both canTakeover and canFork
+  const lockedHub = {
+    request: vi.fn(async () => ({ sessionId: "x" })),
+    resumeSession: vi.fn(async () => { throw new Error("Session locked by desktop"); }),
+    isSessionActive: vi.fn(() => false),
+  };
+  const dshLocked = new DshChats(lockedHub, home, { deckHome: home, syntheticOptions: true });
+  const ro = await dshLocked.open("orig-chat");
+  expect(ro).toMatchObject({ readOnly: true, canTakeover: true, canFork: true });
 });
 
 it("exposes Codex model/list options, changes config, stages localImage attachments, and bridges approvals", async () => {

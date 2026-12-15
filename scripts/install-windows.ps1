@@ -11,6 +11,7 @@ $ErrorActionPreference = "Stop"
 
 $RelayUrl = $Relay.Trim().TrimEnd("/")
 $FallbackBundleUrl = "https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/agentdeck-host-windows.zip"
+$FallbackVersionUrl = "https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/version.json"
 
 function Get-NodeMajorVersion {
   try {
@@ -76,12 +77,30 @@ if ($LocalHostPkg -and (Test-Path $LocalHostPkg)) {
   } else {
     $ZipPath = Join-Path $env:TEMP "agentdeck-host-windows.zip"
     $PrimaryUrl = if ($BundleUrl) { $BundleUrl } elseif ($RelayUrl) { "$RelayUrl/download/agentdeck-host-windows.zip" } else { $FallbackBundleUrl }
+    $VersionUrl = if ($BundleUrl) { "" } elseif ($RelayUrl) { "$RelayUrl/download/version.json" } else { $FallbackVersionUrl }
     Write-Host "Downloading AgentDeck Host from $PrimaryUrl..."
     try {
       Invoke-WebRequest -UseBasicParsing -Uri $PrimaryUrl -OutFile $ZipPath -TimeoutSec 60
     } catch {
       Write-Host "Primary download failed, trying GitHub Releases..."
       Invoke-WebRequest -UseBasicParsing -Uri $FallbackBundleUrl -OutFile $ZipPath -TimeoutSec 60
+      $VersionUrl = $FallbackVersionUrl
+    }
+    if ($VersionUrl) {
+      try {
+        $Manifest = Invoke-RestMethod -UseBasicParsing -Uri $VersionUrl -TimeoutSec 20
+        $ExpectedSha = [string]$Manifest.windowsBundleSha256
+        if ($ExpectedSha -and $ExpectedSha -match '^[0-9a-fA-F]{64}$') {
+          Write-Host "Verifying host bundle SHA-256..."
+          $ActualSha = (Get-FileHash -Algorithm SHA256 -Path $ZipPath).Hash.ToLowerInvariant()
+          if ($ActualSha -ne $ExpectedSha.ToLowerInvariant()) {
+            Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
+            throw "SHA-256 mismatch for host bundle (expected $ExpectedSha, got $ActualSha)"
+          }
+        }
+      } catch {
+        if ($_.Exception.Message -like "*SHA-256 mismatch*") { throw }
+      }
     }
     Write-Host "Extracting AgentDeck Host to $InstallDir..."
     Expand-Archive -Path $ZipPath -DestinationPath $InstallDir -Force

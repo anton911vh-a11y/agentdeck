@@ -347,6 +347,7 @@ describe("relay API and tunnel", () => {
     await fake.ready;
     await enterUi(env, host, owner);
     const path = `/ui/${host.hostId}/socket?q=1`;
+    expect((await rejectedUpgrade(env, path, { Cookie: owner.cookie })).status).toBe(403);
     expect((await rejectedUpgrade(env, path, { Cookie: owner.cookie, Origin: "https://different.example" })).status).toBe(403);
     const ws = connect(env, path, { Cookie: owner.cookie, Origin: env.relay.url }, ["agentdeck-test"]);
     await once(ws, "open");
@@ -497,7 +498,13 @@ describe("relay API and tunnel", () => {
 
     const pwa = await env.api("/");
     expect(pwa.status).toBe(200);
-    expect(await pwa.text()).toContain("AgentDeck");
+    const pwaHtml = await pwa.text();
+    expect(pwaHtml).toContain("AgentDeck");
+    expect(pwa.headers.get("content-security-policy")).not.toContain("script-src 'self' 'unsafe-inline'");
+    expect(pwaHtml).not.toMatch(/\son(?:click|change)=/i);
+    const appJs = await env.api("/app.js");
+    expect(appJs.status).toBe(200);
+    expect(await appJs.text()).toContain("refreshAccessToken");
     expect((await env.api("/manifest.webmanifest")).status).toBe(200);
     expect((await env.api("/sw.js")).status).toBe(200);
 
@@ -519,11 +526,11 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.8" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.9" });
 
     const verRes = await env.api("/download/version.json", "GET", undefined, owner.accessToken);
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.8", githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.9", versionCode: 9, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1", "GET", undefined, owner.accessToken);
     expect(psRes.status).toBe(200);
@@ -595,5 +602,24 @@ describe("relay API and tunnel", () => {
     expect((await env.api("/v1/auth/login", "POST", { email: "friend@example.com", password: "NewPassword99!" })).status).toBe(401);
     const listAfter = await body<{ users: Array<{ id: string }> }>(await env.api("/v1/admin/users", "GET", undefined, adminAuth.accessToken));
     expect(listAfter.users).toHaveLength(1);
+  });
+
+  it("enforces first-user registration mode and per-IP rate limiting behind trusted proxy", async () => {
+    vi.stubEnv("TRUST_PROXY", "true");
+    try {
+      const env = await setup({ allowRegistration: "first-user" });
+      const first = await env.register({ email: "first@example.com", password: "Password123!" });
+      expect(first.user.role).toBe("admin");
+      expect((await env.api("/v1/auth/register", "POST", { email: "second@example.com", password: "Password123!" })).status).toBe(403);
+
+      for (let i = 0; i < 10; i++) {
+        expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(400);
+      }
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(429);
+      // Distinct forwarded client IP keeps its own rate-limit bucket
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.11" })).status).toBe(400);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

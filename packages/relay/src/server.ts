@@ -20,7 +20,7 @@ import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host } from "./store.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
-import { PWA_MANIFEST, PWA_SW, WEB_CLIENT_HTML } from "./webClient.ts";
+import { PWA_MANIFEST, PWA_SW, WEB_CLIENT_HTML, WEB_CLIENT_JS } from "./webClient.ts";
 
 export interface RelayOptions {
   port: number;
@@ -28,7 +28,7 @@ export interface RelayOptions {
   dataDir: string;
   publicUrl?: string;
   secret?: string;
-  allowRegistration?: boolean;
+  allowRegistration?: boolean | "first-user";
   notifier?: Notifier;
   apkPath?: string;
   downloadDir?: string;
@@ -39,7 +39,7 @@ export interface RelayOptions {
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.8";
+const APP_VERSION = process.env.APP_VERSION || "0.0.9";
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const UI_PATH = /^\/ui\/([\w-]+)(\/.*)?$/;
@@ -377,8 +377,15 @@ export async function createRelayServer(options: RelayOptions) {
       res.statusCode = 200;
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:");
+      res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'");
       res.end(WEB_CLIENT_HTML);
+      return;
+    }
+    if (pathname === "/app.js" && method === "GET") {
+      res.statusCode = 200;
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.end(WEB_CLIENT_JS);
       return;
     }
     if (pathname === "/manifest.webmanifest" && method === "GET") {
@@ -442,7 +449,7 @@ export async function createRelayServer(options: RelayOptions) {
         const apkStat = options.apkPath && existsSync(options.apkPath) ? await stat(options.apkPath).catch(() => undefined) : undefined;
         payloadText = JSON.stringify({
           appVersion: APP_VERSION,
-          versionCode: 8,
+          versionCode: 9,
           tag: `v${APP_VERSION}`,
           githubRepo: GITHUB_REPO,
           apkUrl: `${origin!.origin}/download/agentdeck.apk`,
@@ -466,9 +473,9 @@ export async function createRelayServer(options: RelayOptions) {
       return;
     }
 
-    // Use the peer unless the bundled Caddy explicitly supplies its overwritten client-IP header.
-    const forwarded = process.env.TRUST_PROXY === "true" && req.headers["x-agentdeck-client-ip"];
-    const ip = typeof forwarded === "string" ? forwarded : req.socket.remoteAddress ?? "";
+    // Use the peer unless the reverse proxy explicitly supplies its overwritten client-IP header.
+    const rawFwd = process.env.TRUST_PROXY === "true" ? req.headers["x-agentdeck-client-ip"] : undefined;
+    const ip = (typeof rawFwd === "string" ? rawFwd.split(",")[0].trim() : "") || req.socket.remoteAddress || "";
     if (method === "POST") {
       if (pathname === "/v1/auth/register" || pathname === "/v1/auth/login") {
         const register = pathname.endsWith("/register");
@@ -659,7 +666,7 @@ export async function createRelayServer(options: RelayOptions) {
       if (ui) {
         const { sessionId, user } = uiSession(req);
         const host = owns(user.id, ui[1]);
-        if (req.headers.origin !== undefined) sameOrigin(req);
+        sameOrigin(req);
         const tunnel = connected(host.id);
         const route = uiRoutes.get(mountKey(sessionId, host.id));
         if (!ui[2] || !route || route.tunnel !== tunnel) throw notFound();

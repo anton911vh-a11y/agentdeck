@@ -43,6 +43,53 @@ internal fun VpsDeploySheet(
     var logs by remember { mutableStateOf(emptyList<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<VpsDeployResult?>(null) }
+    var pendingHostKey by remember { mutableStateOf<SshHostKeyConfirmationException?>(null) }
+
+    fun startDeploy(expectedHostKeySha256: String? = null) {
+        scope.launch {
+            deploying = true
+            error = null
+            if (expectedHostKeySha256 == null) logs = emptyList()
+            try {
+                val deployed = deployVps(
+                    context,
+                    VpsDeployConfig(
+                        host = host,
+                        sshPort = sshPort.toIntOrNull() ?: 22,
+                        username = username,
+                        password = sshPassword,
+                        privateKey = privateKey,
+                        publicPort = publicPort.toIntOrNull() ?: 8444,
+                        domain = domain,
+                        adminEmail = adminEmail,
+                        adminPassword = adminPassword,
+                        adminName = adminName,
+                        expectedHostKeySha256 = expectedHostKeySha256,
+                    ),
+                ) { p ->
+                    progress = p
+                    p.logLine?.let { logs = logs + it }
+                }
+                relay.saveProfile(
+                    ServerProfile(
+                        url = deployed.url,
+                        label = deployed.label,
+                        pinnedCertSha256 = deployed.pinnedSha256,
+                    ),
+                )
+                result = deployed
+                onDeployed(deployed, adminEmail.trim(), adminPassword)
+                dismiss()
+            } catch (e: SshHostKeyConfirmationException) {
+                pendingHostKey = e
+                progress = null
+            } catch (e: Exception) {
+                error = e.message ?: "Не удалось развернуть сервер"
+            } finally {
+                deploying = false
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = { if (!deploying) dismiss() },
@@ -148,47 +195,7 @@ internal fun VpsDeploySheet(
 
             if (result == null) {
                 Button(
-                    onClick = {
-                        scope.launch {
-                            deploying = true
-                            error = null
-                            logs = emptyList()
-                            try {
-                                val deployed = deployVps(
-                                    context,
-                                    VpsDeployConfig(
-                                        host = host,
-                                        sshPort = sshPort.toIntOrNull() ?: 22,
-                                        username = username,
-                                        password = sshPassword,
-                                        privateKey = privateKey,
-                                        publicPort = publicPort.toIntOrNull() ?: 8444,
-                                        domain = domain,
-                                        adminEmail = adminEmail,
-                                        adminPassword = adminPassword,
-                                        adminName = adminName,
-                                    ),
-                                ) { p ->
-                                    progress = p
-                                    p.logLine?.let { logs = logs + it }
-                                }
-                                relay.saveProfile(
-                                    ServerProfile(
-                                        url = deployed.url,
-                                        label = deployed.label,
-                                        pinnedCertSha256 = deployed.pinnedSha256,
-                                    ),
-                                )
-                                result = deployed
-                                onDeployed(deployed, adminEmail.trim(), adminPassword)
-                                dismiss()
-                            } catch (e: Exception) {
-                                error = e.message ?: "Не удалось развернуть сервер"
-                            } finally {
-                                deploying = false
-                            }
-                        }
-                    },
+                    onClick = { startDeploy() },
                     enabled = !deploying && host.isNotBlank() && adminEmail.isNotBlank() && adminPassword.length >= 8 &&
                         (sshPassword.isNotBlank() || privateKey.isNotBlank()),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -197,5 +204,36 @@ internal fun VpsDeploySheet(
                 }
             }
         }
+    }
+
+    pendingHostKey?.let { hk ->
+        AlertDialog(
+            onDismissRequest = { pendingHostKey = null },
+            title = { Text("Подтвердите SSH-ключ сервера") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Сервер: ${hk.host}:${hk.port}")
+                    Text("Тип ключа: ${hk.keyType}")
+                    Text("Отпечаток (OpenSSH):", style = MaterialTheme.typography.labelMedium)
+                    Text(hk.fingerprintDisplay, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    Text("SHA-256 (hex): ${hk.fingerprintSha256}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Убедитесь, что отпечаток совпадает с вашим VPS, прежде чем передавать пароль root.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val fp = hk.fingerprintSha256
+                    pendingHostKey = null
+                    startDeploy(expectedHostKeySha256 = fp)
+                }) { Text("Доверять и продолжить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingHostKey = null }) { Text("Отмена") }
+            },
+        )
     }
 }

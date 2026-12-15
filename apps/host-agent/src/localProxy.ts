@@ -50,7 +50,11 @@ export class LocalProxy {
   private readonly requests = new Map<string, HttpStream>();
   private readonly sockets = new Map<string, WsStream>();
 
-  constructor(private readonly send: SendFrame, private readonly bufferedAmount: () => number = () => 0) {}
+  constructor(
+    private readonly send: SendFrame,
+    private readonly bufferedAmount: () => number = () => 0,
+    private readonly isPortAllowed?: (port: number) => boolean,
+  ) {}
 
   handle(frame: TunnelFrame): void {
     switch (frame.type) {
@@ -125,6 +129,9 @@ export class LocalProxy {
     if (this.requests.has(streamId)) return;
     try {
       const { port, headers, path } = localTarget(frame);
+      if (this.isPortAllowed && !this.isPortAllowed(port)) {
+        throw new HostError("forbidden", "Loopback port is not registered for Web UI");
+      }
       if (frame.hasBody && !headers["content-length"] && !headers["transfer-encoding"]) {
         headers["transfer-encoding"] = "chunked";
       }
@@ -184,6 +191,10 @@ export class LocalProxy {
     if (this.sockets.has(streamId)) return;
     try {
       const { port, headers, path } = localTarget(frame);
+      if (this.isPortAllowed && !this.isPortAllowed(port)) {
+        this.send({ type: "ws.close", streamId, code: 1008, reason: "Loopback port is not registered for Web UI" });
+        return;
+      }
       const protocols = headers["sec-websocket-protocol"]?.split(",").map(value => value.trim()) ?? [];
       // ws negotiates its own key and extensions on the separate loopback connection.
       for (const name of ["sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol"]) {

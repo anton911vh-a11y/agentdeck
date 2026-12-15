@@ -16,7 +16,8 @@ import { HostError, validateCwd } from "./util.ts";
 type ManagedHub = Pick<AcpHub, "receive" | "attach" | "detach" | "start" | "stop" | "listSessions" | "transcript" |
   "request" | "resumeSession" | "loadSession" | "isSessionActive"> &
   Partial<Pick<AcpHub, "closeSession" | "setSessionAutoApprove" | "isSessionAutoApprove" |
-    "setSessionPermissionMode" | "setDefaultPermissionMode" | "getSessionPermissionMode">>;
+    "setSessionPermissionMode" | "setDefaultPermissionMode" | "getSessionPermissionMode" |
+    "agentPid" | "hasActiveWork">>;
 export type HubFactory = (options: HubOptions) => ManagedHub | Promise<ManagedHub>;
 
 export interface AgentNotificationEvent {
@@ -50,9 +51,12 @@ interface Binding {
 
 export class AcpManager {
   private readonly hubs = new Map<string, Promise<ManagedHub>>();
+  private readonly providers = new Map<string, ChatProvider>();
   private readonly backends = new Map<string, CustomChatBackend>();
   private readonly channels = new Map<string, Binding>();
   private readonly attaching = new Map<string, Promise<void>>();
+  private dshIdleTimer?: NodeJS.Timeout;
+  private codexIdleTimer?: NodeJS.Timeout;
   private closing = false;
 
   constructor(
@@ -62,6 +66,7 @@ export class AcpManager {
     private readonly logger?: Logger,
     private readonly factory: HubFactory = defaultFactory,
     private readonly onNotification?: (event: AgentNotificationEvent) => void,
+    private readonly stopDshWeb?: () => Promise<void> | void,
   ) {}
 
   updateWorkspaces(workspaces: string[]): void {
@@ -94,6 +99,10 @@ export class AcpManager {
         },
       };
       binding.channel = channel;
+      if (agent.info.id === "codex" && this.codexIdleTimer) {
+        clearTimeout(this.codexIdleTimer);
+        this.codexIdleTimer = undefined;
+      }
       if (usesBackend) {
         binding.provider = binding.backend = this.customBackend(agent);
         for (const perm of binding.backend.pendingPermissions?.() ?? []) {
@@ -105,6 +114,10 @@ export class AcpManager {
           }));
         }
       } else {
+        if (agent.info.id === "dsh" && this.dshIdleTimer) {
+          clearTimeout(this.dshIdleTimer);
+          this.dshIdleTimer = undefined;
+        }
         const hub = await this.hub(agent);
         if (!current()) return;
         binding.hub = hub;
@@ -113,26 +126,37 @@ export class AcpManager {
             const prefs = loadAgentPrefs(this.home).dsh;
             const defaultMode = prefs?.autoApproveAll ? "full" : normalizePermissionMode(prefs?.permissionMode, "ask_major");
             hub.setDefaultPermissionMode?.(defaultMode);
-            binding.dsh = new DshChats(hub, agent.env?.DSH_HOME, {
-              deckHome: this.home,
-              syntheticOptions: true,
-              probeCwd: () => this.workspaces[0],
-              onSubagentPrefsChanged: async () => {
-                agent.args = [...dshBaseArgs(agent.command), ...(await dshAcpArgs(agent.command, this.home, agent.env?.DSH_HOME))];
-                agent.env = { ...agent.env, ...dshEnvironment(agent.command, this.home) };
-                await this.stop(agent.info.id);
-              },
-              onPermissionModeChanged: async mode => {
-                agent.env = { ...agent.env, ...dshEnvironment(agent.command, this.home), DSH_PERMISSION_MODE: mode === "full" ? "danger-full-access" : "workspace-write" };
-              },
-            });
-            binding.provider = binding.dsh;
+            let dshProvider = this.providers.get("dsh") as DshChats | undefined;
+            if (!dshProvider) {
+              dshProvider = new DshChats(hub, agent.env?.DSH_HOME, {
+                deckHome: this.home,
+                syntheticOptions: true,
+                stopWebUi: () => this.stopDshWeb?.(),
+                agentPid: () => hub.agentPid,
+                onSubagentPrefsChanged: async () => {
+                  agent.args = [...dshBaseArgs(agent.command), ...(await dshAcpArgs(agent.command, this.home, agent.env?.DSH_HOME))];
+                  agent.env = { ...agent.env, ...dshEnvironment(agent.command, this.home) };
+                  await this.stop(agent.info.id);
+                },
+                onPermissionModeChanged: async mode => {
+                  agent.env = { ...agent.env, ...dshEnvironment(agent.command, this.home), DSH_PERMISSION_MODE: mode === "full" ? "danger-full-access" : "workspace-write" };
+                },
+              });
+              this.providers.set("dsh", dshProvider);
+            }
+            binding.dsh = dshProvider;
+            binding.provider = dshProvider;
           }
           if (agent.info.id === "antigravity") {
             const prefs = loadAgentPrefs(this.home).antigravity;
             const defaultMode = prefs?.autoApproveAll ? "full" : normalizePermissionMode(prefs?.permissionMode, "ask_major");
             hub.setDefaultPermissionMode?.(defaultMode);
-            binding.provider = new AntigravityChats(hub, { deckHome: this.home, syntheticOptions: true });
+            let agyProvider = this.providers.get("antigravity");
+            if (!agyProvider) {
+              agyProvider = new AntigravityChats(hub, { deckHome: this.home, syntheticOptions: true });
+              this.providers.set("antigravity", agyProvider);
+            }
+            binding.provider = agyProvider;
           }
         }
         try {
@@ -220,6 +244,36 @@ export class AcpManager {
     if (!binding) return;
     this.channels.delete(channelId);
     binding.hub?.detach(channelId);
+    if (binding.agentId === "codex" && !this.closing) {
+      const hasOtherCodex = [...this.channels.values()].some(b => b.agentId === "codex");
+      if (!hasOtherCodex) {
+        if (this.codexIdleTimer) clearTimeout(this.codexIdleTimer);
+        this.codexIdleTimer = setTimeout(() => {
+          this.codexIdleTimer = undefined;
+          if (this.closing || [...this.channels.values()].some(b => b.agentId === "codex")) return;
+          if (!this.backends.get("codex")?.hasActiveWork?.()) {
+            void this.stop("codex").catch(() => {});
+          }
+        }, 60_000);
+        this.codexIdleTimer.unref();
+      }
+    }
+    if (binding.agentId === "dsh" && !this.closing) {
+      const hasOtherDsh = [...this.channels.values()].some(b => b.agentId === "dsh");
+      if (!hasOtherDsh) {
+        if (this.dshIdleTimer) clearTimeout(this.dshIdleTimer);
+        this.dshIdleTimer = setTimeout(() => {
+          this.dshIdleTimer = undefined;
+          if (this.closing || [...this.channels.values()].some(b => b.agentId === "dsh")) return;
+          void this.hubs.get("dsh")?.then(h => {
+            if (!h.hasActiveWork?.() && ![...this.channels.values()].some(b => b.agentId === "dsh")) {
+              return this.stop("dsh");
+            }
+          }).catch(() => {});
+        }, 60_000);
+        this.dshIdleTimer.unref();
+      }
+    }
   }
 
   disconnect(): void {
@@ -228,6 +282,14 @@ export class AcpManager {
 
   async shutdown(): Promise<void> {
     this.closing = true;
+    if (this.dshIdleTimer) {
+      clearTimeout(this.dshIdleTimer);
+      this.dshIdleTimer = undefined;
+    }
+    if (this.codexIdleTimer) {
+      clearTimeout(this.codexIdleTimer);
+      this.codexIdleTimer = undefined;
+    }
     this.disconnect();
     await this.stop();
   }
@@ -246,6 +308,15 @@ export class AcpManager {
       await Promise.all([...ids].map(agentId => this.stop(agentId)));
       return;
     }
+    if (id === "dsh" && this.dshIdleTimer) {
+      clearTimeout(this.dshIdleTimer);
+      this.dshIdleTimer = undefined;
+    }
+    if (id === "codex" && this.codexIdleTimer) {
+      clearTimeout(this.codexIdleTimer);
+      this.codexIdleTimer = undefined;
+    }
+    this.providers.delete(id);
     const backend = this.backends.get(id);
     if (backend) {
       for (const binding of this.channels.values()) {
@@ -361,6 +432,7 @@ export class AcpManager {
     const id = agent.info.id;
     const existing = this.hubs.get(id);
     if (existing) return existing;
+    this.providers.delete(id);
     const pending = Promise.resolve().then(async () => this.factory({
       spec: {
         id, name: agent.info.name, command: agent.command, args: agent.args, env: agent.env,

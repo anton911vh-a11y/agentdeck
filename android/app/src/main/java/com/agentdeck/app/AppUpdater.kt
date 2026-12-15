@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class UpdateRelease(
     val version: String,
@@ -19,6 +20,15 @@ internal data class UpdateRelease(
     val sha256: String? = null,
     val sizeBytes: Long? = null,
 )
+
+private val SAFE_VERSION_REGEX = Regex("^[0-9A-Za-z._-]{1,64}$")
+private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+internal fun sanitizeVersionTag(raw: String): String? {
+    val clean = raw.trim().removePrefix("v")
+    if (clean.isEmpty() || clean.contains("..") || !SAFE_VERSION_REGEX.matches(clean)) return null
+    return clean
+}
 
 internal fun compareSemver(a: String, b: String): Int {
     val pa = a.trim().removePrefix("v").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
@@ -33,15 +43,14 @@ internal fun compareSemver(a: String, b: String): Int {
 }
 
 internal fun parseGitHubRelease(json: JsonObject): UpdateRelease? {
-    val tag = json.str("tag_name")?.trim().orEmpty()
-    val version = tag.removePrefix("v").ifBlank { return null }
+    val version = sanitizeVersionTag(json.str("tag_name").orEmpty()) ?: return null
     val assets = json["assets"].items().map { it.obj() }
     val apk = assets.firstOrNull {
         it.str("name")?.endsWith(".apk", ignoreCase = true) == true
     } ?: return null
-    val url = apk.str("browser_download_url") ?: return null
+    val url = apk.str("browser_download_url")?.takeIf { it.startsWith("https://") } ?: return null
     val rawDigest = apk.str("digest")
-    val sha = rawDigest?.removePrefix("sha256:")?.takeIf { it.length == 64 }
+    val sha = rawDigest?.removePrefix("sha256:")?.lowercase()?.takeIf { SHA256_HEX_REGEX.matches(it) }
     return UpdateRelease(
         version = version,
         downloadUrl = url,
@@ -52,15 +61,22 @@ internal fun parseGitHubRelease(json: JsonObject): UpdateRelease? {
     )
 }
 
+internal fun parseGitHubVersionAssetUrl(json: JsonObject): String? =
+    json["assets"].items().map { it.obj() }
+        .firstOrNull { it.str("name") == "version.json" }
+        ?.str("browser_download_url")
+        ?.takeIf { it.startsWith("https://") }
+
 internal fun parseServerVersion(json: JsonObject, origin: String): UpdateRelease? {
-    val version = json.str("appVersion")?.trim()?.removePrefix("v")?.ifBlank { null } ?: return null
+    val originUrl = origin.trim().toHttpUrlOrNull() ?: return null
+    val version = sanitizeVersionTag(json.str("appVersion").orEmpty()) ?: return null
     val rawUrl = json.str("apkUrl")?.trim().orEmpty().ifBlank { "/download/agentdeck.apk" }
-    val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl
-    else origin.trimEnd('/') + "/" + rawUrl.trimStart('/')
-    val sha = json.str("apkSha256")?.lowercase()?.takeIf { it.length == 64 }
+    val resolved = originUrl.resolve(rawUrl) ?: return null
+    if (resolved.scheme != "https" && httpOrigin(resolved) != httpOrigin(originUrl)) return null
+    val sha = json.str("apkSha256")?.lowercase()?.takeIf { SHA256_HEX_REGEX.matches(it) }
     return UpdateRelease(
         version = version,
-        downloadUrl = url,
+        downloadUrl = resolved.toString(),
         source = "Сервер",
         notes = null,
         sha256 = sha,
@@ -93,44 +109,58 @@ internal class AppUpdater(
             val githubJob = async {
                 runCatching {
                     val raw = container.relay.fetchRawText("https://api.github.com/repos/$GITHUB_REPO/releases/latest")
-                    parseJson(raw)?.let(::parseGitHubRelease)
+                    val obj = parseJson(raw) ?: return@runCatching null
+                    val release = parseGitHubRelease(obj) ?: return@runCatching null
+                    if (release.sha256 != null) return@runCatching release
+                    val versionUrl = parseGitHubVersionAssetUrl(obj) ?: return@runCatching null
+                    val manifestRaw = container.relay.fetchRawText(versionUrl)
+                    val manifestSha = parseJson(manifestRaw)?.str("apkSha256")?.lowercase()
+                        ?.takeIf { SHA256_HEX_REGEX.matches(it) }
+                        ?: return@runCatching null
+                    release.copy(sha256 = manifestSha)
                 }.getOrNull()
             }
             val candidates = listOfNotNull(serverJob?.await(), githubJob.await())
-                .filter { compareSemver(it.version, currentVersion) > 0 }
+                .filter { it.sha256 != null && compareSemver(it.version, currentVersion) > 0 }
             candidates.maxWithOrNull { x, y -> compareSemver(x.version, y.version) }
         }
     }
 
     suspend fun downloadAndInstall(release: UpdateRelease, onProgress: (Float) -> Unit) {
-        val apkFile = File(File(context.cacheDir, "updates").apply { mkdirs() }, "agentdeck-${release.version}.apk")
+        val safeVersion = sanitizeVersionTag(release.version)
+            ?: throw RelayError("Некорректная версия обновления")
+        val expectedSha = release.sha256?.takeIf { SHA256_HEX_REGEX.matches(it) }
+            ?: throw RelayError("Обновление отклонено: отсутствует SHA-256 подпись APK")
+        val apkFile = File(File(context.cacheDir, "updates").apply { mkdirs() }, "agentdeck-$safeVersion.apk")
         container.relay.downloadToFile(release.downloadUrl, apkFile, onProgress)
         withContext(Dispatchers.IO) {
             if (!apkFile.exists() || apkFile.length() < 1024) {
+                apkFile.delete()
                 throw RelayError("Скачанный APK повреждён или пуст")
             }
             val magic = apkFile.inputStream().use { input ->
                 val head = ByteArray(2)
-                if (input.read(head) == 2 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()) true else false
+                input.read(head) == 2 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()
             }
-            if (!magic) throw RelayError("Скачанный файл не является корректным APK")
+            if (!magic) {
+                apkFile.delete()
+                throw RelayError("Скачанный файл не является корректным APK")
+            }
 
-            release.sha256?.let { expected ->
-                val actual = MessageDigest.getInstance("SHA-256").let { md ->
-                    apkFile.inputStream().use { input ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val r = input.read(buf)
-                            if (r <= 0) break
-                            md.update(buf, 0, r)
-                        }
+            val actual = MessageDigest.getInstance("SHA-256").let { md ->
+                apkFile.inputStream().use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        md.update(buf, 0, r)
                     }
-                    md.digest().joinToString("") { "%02x".format(it) }
                 }
-                if (!actual.equals(expected, ignoreCase = true)) {
-                    apkFile.delete()
-                    throw RelayError("Контрольная сумма APK не совпадает")
-                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            }
+            if (!actual.equals(expectedSha, ignoreCase = true)) {
+                apkFile.delete()
+                throw RelayError("Контрольная сумма APK не совпадает")
             }
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)

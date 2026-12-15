@@ -4,10 +4,14 @@ import android.content.Context
 import android.util.Base64
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UserInfo
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,7 +29,16 @@ internal data class VpsDeployConfig(
     val adminEmail: String = "",
     val adminPassword: String = "",
     val adminName: String = "Владелец",
+    val expectedHostKeySha256: String? = null,
 )
+
+internal class SshHostKeyConfirmationException(
+    val host: String,
+    val port: Int,
+    val keyType: String,
+    val fingerprintSha256: String,
+    val fingerprintDisplay: String,
+) : Exception("Подтвердите отпечаток SSH-ключа сервера $host:$port")
 
 internal data class VpsDeployProgress(
     val step: Int,
@@ -63,6 +76,56 @@ internal fun parseSha256Fingerprint(raw: String): String? {
     val hex = line.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }.lowercase()
     return hex.takeIf { it.length == 64 }
 }
+
+private val DOMAIN_LABEL_REGEX = Regex("^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
+private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+private val IPV6_REGEX = Regex("^\\[?([0-9a-fA-F:]+)\\]?$")
+private val SSH_USER_REGEX = Regex("^[a-z_][a-z0-9_-]{0,31}$")
+
+internal fun isValidIpv4(value: String): Boolean {
+    val m = IPV4_REGEX.matchEntire(value) ?: return false
+    return (1..4).all { (m.groupValues[it].toIntOrNull() ?: 256) in 0..255 }
+}
+
+internal fun isValidIpv6(value: String): Boolean {
+    val m = IPV6_REGEX.matchEntire(value) ?: return false
+    val inner = m.groupValues[1]
+    return inner.count { it == ':' } >= 2 && !inner.contains(":::")
+}
+
+internal fun validateDeployHost(raw: String): String {
+    val clean = raw.trim().removePrefix("[").removeSuffix("]")
+    if (clean.isEmpty() || clean.length > 253) {
+        throw RelayError("Некорректный адрес VPS (допустимы только IP или доменное имя)")
+    }
+    if (isValidIpv4(clean) || isValidIpv6(clean) || DOMAIN_LABEL_REGEX.matches(clean)) {
+        return clean
+    }
+    throw RelayError("Некорректный адрес VPS: используйте IPv4, IPv6 или доменное имя")
+}
+
+internal fun validateDeployDomain(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return ""
+    if (clean.length > 253 || !clean.contains('.') || !DOMAIN_LABEL_REGEX.matches(clean) || isValidIpv4(clean)) {
+        throw RelayError("Некорректное доменное имя для Let's Encrypt")
+    }
+    return clean
+}
+
+internal fun validateSshUsername(raw: String): String {
+    val clean = raw.trim().ifBlank { "root" }
+    if (!SSH_USER_REGEX.matches(clean)) {
+        throw RelayError("Некорректное имя SSH-пользователя")
+    }
+    return clean
+}
+
+private fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+private fun sshOpenSshFingerprint(bytes: ByteArray): String =
+    "SHA256:" + Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes), Base64.NO_WRAP or Base64.NO_PADDING)
 
 internal fun buildSystemdUnit(nodeBin: String, loopbackPort: Int): String = """
 [Unit]
@@ -121,6 +184,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host ${'$'}http_host;
         proxy_set_header X-Real-IP ${'$'}remote_addr;
+        proxy_set_header X-AgentDeck-Client-IP ${'$'}remote_addr;
         proxy_set_header X-Forwarded-For ${'$'}proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade ${'$'}http_upgrade;
@@ -176,15 +240,51 @@ private fun sftpWriteBytes(session: Session, bytes: ByteArray, remotePath: Strin
     }
 }
 
+private fun probeSshHostKey(host: String, port: Int, username: String): SshHostKeyConfirmationException {
+    var capturedType = "SSH"
+    var capturedHex: String? = null
+    var capturedDisplay = ""
+    val probeJsch = JSch().apply {
+        setHostKeyRepository(object : HostKeyRepository {
+            override fun check(h: String?, key: ByteArray?): Int {
+                if (key == null) return HostKeyRepository.NOT_INCLUDED
+                capturedHex = sha256Hex(key)
+                capturedDisplay = sshOpenSshFingerprint(key)
+                capturedType = runCatching { HostKey(h ?: host, key).type }.getOrDefault("SSH")
+                return HostKeyRepository.NOT_INCLUDED
+            }
+            override fun add(hostkey: HostKey?, ui: UserInfo?) {}
+            override fun remove(h: String?, type: String?) {}
+            override fun remove(h: String?, type: String?, key: ByteArray?) {}
+            override fun getKnownHostsRepositoryID(): String = "agentdeck-probe"
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(h: String?, type: String?): Array<HostKey> = emptyArray()
+        })
+    }
+    val session = probeJsch.getSession(username, host, port).apply {
+        setConfig("StrictHostKeyChecking", "yes")
+        setConfig("PreferredAuthentications", "none")
+        timeout = 20_000
+    }
+    try {
+        session.connect(20_000)
+    } catch (_: Exception) {
+        // Expected abort after host key inspection (or connection error handled below).
+    } finally {
+        session.disconnect()
+    }
+    val hex = capturedHex ?: throw RelayError("Не удалось подключиться по SSH к $host:$port для проверки ключа сервера")
+    return SshHostKeyConfirmationException(host, port, capturedType, hex, capturedDisplay)
+}
+
 internal suspend fun deployVps(
     context: Context,
     config: VpsDeployConfig,
     onProgress: (VpsDeployProgress) -> Unit,
 ): VpsDeployResult = withContext(Dispatchers.IO) {
-    val rawHost = config.host.trim()
-    val user = config.username.trim().ifBlank { "root" }
-    val domain = config.domain.trim()
-    if (rawHost.isBlank()) throw RelayError("Укажите IP или домен сервера")
+    val rawHost = validateDeployHost(config.host)
+    val user = validateSshUsername(config.username)
+    val domain = validateDeployDomain(config.domain)
     if (config.sshPort !in 1..65535) throw RelayError("Некорректный SSH-порт")
     if (config.publicPort !in 1..65535 || config.publicPort == 22 || config.publicPort == 80 || config.publicPort == 443) {
         throw RelayError("Выберите свободный HTTPS-порт (например 8444, не 22/80/443)")
@@ -201,20 +301,52 @@ internal suspend fun deployVps(
         onProgress(VpsDeployProgress(step, totalSteps, status, log))
     }
 
+    val knownHostsPrefs = context.getSharedPreferences("agentdeck_ssh_known_hosts", Context.MODE_PRIVATE)
+    val knownHostKeyId = "$rawHost:${config.sshPort}"
+    val confirmedFp = config.expectedHostKeySha256?.lowercase()
+        ?: knownHostsPrefs.getString(knownHostKeyId, null)?.lowercase()
+
+    if (confirmedFp == null) {
+        report(1, "Проверка SSH-ключа сервера $rawHost:${config.sshPort}…", "Inspecting SSH host key (pre-auth)")
+        throw probeSshHostKey(rawHost, config.sshPort, user)
+    }
+
     report(1, "Подключение по SSH к $rawHost:${config.sshPort}…", "Connecting to $user@$rawHost:${config.sshPort}")
-    val jsch = JSch()
+    val jsch = JSch().apply {
+        setHostKeyRepository(object : HostKeyRepository {
+            override fun check(h: String?, key: ByteArray?): Int {
+                if (key == null) return HostKeyRepository.NOT_INCLUDED
+                return if (sha256Hex(key).equals(confirmedFp, ignoreCase = true)) {
+                    HostKeyRepository.OK
+                } else {
+                    HostKeyRepository.CHANGED
+                }
+            }
+            override fun add(hostkey: HostKey?, ui: UserInfo?) {}
+            override fun remove(h: String?, type: String?) {}
+            override fun remove(h: String?, type: String?, key: ByteArray?) {}
+            override fun getKnownHostsRepositoryID(): String = "agentdeck-tofu"
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(h: String?, type: String?): Array<HostKey> = emptyArray()
+        })
+    }
     if (config.privateKey.isNotBlank()) {
         jsch.addIdentity("deploy-key", config.privateKey.trim().toByteArray(Charsets.UTF_8), null, null)
     }
     val session = jsch.getSession(user, rawHost, config.sshPort).apply {
         if (config.privateKey.isBlank()) setPassword(config.password)
-        setConfig("StrictHostKeyChecking", "no")
+        setConfig("StrictHostKeyChecking", "yes")
         timeout = 20_000
     }
     try {
         session.connect(20_000)
+        knownHostsPrefs.edit().putString(knownHostKeyId, confirmedFp).apply()
     } catch (e: Exception) {
-        throw RelayError("Не удалось подключиться по SSH: ${e.message ?: "проверьте адрес, порт и пароль"}")
+        val msg = e.message.orEmpty()
+        if (msg.contains("HostKey has been changed", ignoreCase = true)) {
+            throw RelayError("ВНИМАНИЕ: отпечаток SSH-ключа сервера $rawHost:${config.sshPort} изменился! Подключение прервано до передачи пароля.")
+        }
+        throw RelayError("Не удалось подключиться по SSH: ${msg.ifBlank { "проверьте адрес, порт и пароль" }}")
     }
 
     try {
@@ -272,9 +404,12 @@ internal suspend fun deployVps(
                     "elif command -v dnf >/dev/null 2>&1; then dnf install -y curl xz ca-certificates; " +
                     "elif command -v yum >/dev/null 2>&1; then yum install -y curl xz ca-certificates; fi; fi && " +
                     "mkdir -p /opt/agentdeck/node && " +
+                    "curl -fsSL https://nodejs.org/dist/v22.14.0/SHASUMS256.txt -o /tmp/ad-node.sums && " +
                     "curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-$nodeArch.tar.xz -o /tmp/ad-node.tar.xz && " +
+                    "expected=\$(grep \"  node-v22.14.0-linux-$nodeArch.tar.xz\$\" /tmp/ad-node.sums | awk '{print \$1}') && " +
+                    "[ -n \"\$expected\" ] && echo \"\$expected  /tmp/ad-node.tar.xz\" | sha256sum -c - && " +
                     "tar -xJf /tmp/ad-node.tar.xz --strip-components=1 -C /opt/agentdeck/node && " +
-                    "rm -f /tmp/ad-node.tar.xz && chmod -R a+rX /opt/agentdeck/node && " +
+                    "rm -f /tmp/ad-node.tar.xz /tmp/ad-node.sums && chmod -R a+rX /opt/agentdeck/node && " +
                     "/opt/agentdeck/node/bin/node -v",
                 "Не удалось установить Node.js v22",
                 timeoutMs = 300_000,
@@ -310,7 +445,8 @@ internal suspend fun deployVps(
 PUBLIC_URL=$publicUrl
 RELAY_SECRET=$randomSecret
 ALLOW_REGISTRATION=true
-ALLOW_PUBLIC_APK=true
+ALLOW_PUBLIC_APK=false
+TRUST_PROXY=true
 APP_VERSION=$APP_VERSION
 APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk
 """.trimIndent() + "\n"

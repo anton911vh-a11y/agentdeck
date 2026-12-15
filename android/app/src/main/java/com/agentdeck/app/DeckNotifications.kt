@@ -15,6 +15,8 @@ internal const val EXTRA_HOST_ID = "agentdeck.host_id"
 internal const val EXTRA_AGENT_ID = "agentdeck.agent_id"
 internal const val EXTRA_SESSION_ID = "agentdeck.session_id"
 internal const val EXTRA_APPROVAL_ID = "agentdeck.approval_id"
+private const val EXTRA_NOTIF_TOKEN = "agentdeck.notif_token"
+private val PROCESS_NOTIF_TOKEN = java.util.UUID.randomUUID().toString()
 
 internal data class NotificationTarget(
     val hostId: String?,
@@ -24,6 +26,7 @@ internal data class NotificationTarget(
 )
 
 internal fun Intent.toNotificationTarget(): NotificationTarget? {
+    if (getStringExtra(EXTRA_NOTIF_TOKEN) != PROCESS_NOTIF_TOKEN) return null
     val hostId = getStringExtra(EXTRA_HOST_ID)?.takeIf(String::isNotBlank)
     val agentId = getStringExtra(EXTRA_AGENT_ID)?.takeIf(String::isNotBlank)
     val sessionId = getStringExtra(EXTRA_SESSION_ID)?.takeIf(String::isNotBlank)
@@ -49,6 +52,7 @@ internal class DeckNotifications(private val context: Context) {
     ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_NOTIF_TOKEN, PROCESS_NOTIF_TOKEN)
             hostId?.let { putExtra(EXTRA_HOST_ID, it) }
             agentId?.let { putExtra(EXTRA_AGENT_ID, it) }
             sessionId?.let { putExtra(EXTRA_SESSION_ID, it) }

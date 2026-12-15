@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -447,13 +447,30 @@ describe("ACP bridge", () => {
     expect(isDangerousCommand("sudo rm -rf /", projectCwd)).toMatchObject({ dangerous: true });
     expect(isDangerousCommand("git push origin main --force", projectCwd)).toMatchObject({ dangerous: true });
     expect(isDangerousCommand("cat /etc/passwd", projectCwd)).toMatchObject({ outsideProject: true });
+    expect(isDangerousCommand("curl https://example.com", projectCwd)).toMatchObject({ dangerous: true });
+    expect(isDangerousCommand("echo $(id)", projectCwd)).toMatchObject({ dangerous: true });
+    expect(isDangerousCommand("cat $HOME/.ssh/id_rsa", projectCwd)).toMatchObject({ dangerous: true });
+    expect(isDangerousCommand("cat sub/../secret", projectCwd)).toMatchObject({ outsideProject: true });
     expect(isDangerousCommand("npm test", projectCwd)).toEqual({ dangerous: false, outsideProject: false });
+
+    expect(isWithinCwd("/work/my-app/.ssh/id_rsa", projectCwd)).toBe(false);
+    expect(isWithinCwd("/work/my-app/.agentdeck/config.json", projectCwd)).toBe(false);
+    expect(isWithinCwd("/work/my-app/.git/hooks/pre-commit", projectCwd)).toBe(false);
+
+    const symDir = await mkdtemp(join(tmpdir(), "agentdeck-sym-"));
+    dirs.push(symDir);
+    const projReal = join(symDir, "proj");
+    const outsideReal = join(symDir, "outside");
+    await mkdir(projReal, { recursive: true });
+    await mkdir(outsideReal, { recursive: true });
+    await symlink(outsideReal, join(projReal, "link-out"));
+    expect(isWithinCwd(join(projReal, "link-out", "secret.txt"), projReal)).toBe(false);
 
     const readInside = makeReq("read", "Read file", { path: "README.md" });
     const editInside = makeReq("edit", "Edit file", { file_path: "/work/my-app/src/a.ts" });
     const execInside = makeReq("execute", "Run tests", { command: "npm test" });
     const deleteInside = makeReq("delete", "Delete file", { path: "old.ts" });
-    const editOutside = makeReq("edit", "Edit outside", { path: "/Users/anton/other/a.ts" });
+    const editOutside = makeReq("edit", "Edit outside", { path: "/Users/dev/other/a.ts" });
     const execDanger = makeReq("execute", "Run sudo", { command: "sudo launchctl list" });
     const execOutsidePath = makeReq("execute", "Cat secret", { command: "cat /etc/passwd" });
 

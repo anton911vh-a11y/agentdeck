@@ -98,6 +98,14 @@ export function isWithinRoot(canonical: string, canonicalRoot: string, platform:
   return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
 }
 
+const SENSITIVE_PATH_SEGMENTS = new Set([
+  ".ssh", ".gnupg", ".aws", ".agentdeck", ".dsh", ".kube", ".claude", ".codex", "keychains",
+]);
+
+export function isSensitivePath(targetPath: string): boolean {
+  return targetPath.split(/[\\/]+/).filter(Boolean).some(seg => SENSITIVE_PATH_SEGMENTS.has(seg.toLowerCase()));
+}
+
 export async function validateCwd(cwd: string, roots: string[]): Promise<string> {
   if (!isAbsolute(cwd)) throw new HostError("bad-request", "Workspace must be an absolute path");
   let canonical: string;
@@ -107,6 +115,7 @@ export async function validateCwd(cwd: string, roots: string[]): Promise<string>
   } catch {
     throw new HostError("bad-request", "Workspace directory does not exist");
   }
+  if (isSensitivePath(canonical)) throw new HostError("forbidden", "Workspace path is restricted");
   for (const root of roots) {
     const canonicalRoot = await realpath(root).catch(() => undefined);
     if (!canonicalRoot) continue;

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDangerousCommand, isWithinCwd } from "@agentdeck/acp-bridge";
 import type {
-  AcpInitializeResult, AcpSessionUpdate, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall,
-  PermissionMode, SubagentSettings,
+  AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary,
+  ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
 } from "@agentdeck/protocol";
 import { basename } from "node:path";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
@@ -21,6 +21,9 @@ interface PendingTurn {
   turnId?: string;
   cancelled: boolean;
   interrupt?: Promise<void>;
+  errorMessage?: string;
+  rawErrorMessage?: string;
+  errorInfo?: string;
   streamed: Set<string>;
   tools: Set<string>;
   done: Promise<StopReason>;
@@ -62,6 +65,125 @@ interface PendingApproval {
 }
 
 const DEFAULT_THREAD_OPTIONS = { approvalPolicy: "never", sandbox: "danger-full-access" } as const;
+const QUOTA_CACHE_TTL_MS = 15_000;
+const RU_MONTHS = ["янв.", "фев.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сен.", "окт.", "ноя.", "дек."];
+
+function windowLabelRu(mins?: number, customName?: string): string {
+  if (customName) return customName;
+  if (mins === 300) return "5 ч";
+  if (mins === 1440) return "Сутки";
+  if (mins === 10080) return "Неделя";
+  if (mins && mins >= 60 && mins % 60 === 0) return `${mins / 60} ч`;
+  if (mins && mins > 0) return `${mins} мин`;
+  return "Лимит";
+}
+
+function formatResetTimeRu(iso?: string, nowMs = Date.now()): string | undefined {
+  const targetMs = iso ? Date.parse(iso) : Number.NaN;
+  if (!Number.isFinite(targetMs)) return undefined;
+  const target = new Date(targetMs);
+  const now = new Date(nowMs);
+  const hm = `${String(target.getHours()).padStart(2, "0")}:${String(target.getMinutes()).padStart(2, "0")}`;
+  const isSameDay = target.getFullYear() === now.getFullYear() && target.getMonth() === now.getMonth() && target.getDate() === now.getDate();
+  const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const isTomorrow = target.getFullYear() === tom.getFullYear() && target.getMonth() === tom.getMonth() && target.getDate() === tom.getDate();
+  const datePart = isSameDay ? `в ${hm}` : isTomorrow ? `завтра в ${hm}` : `${target.getDate()} ${RU_MONTHS[target.getMonth()]} в ${hm}`;
+  if (targetMs <= nowMs) return datePart;
+  const mins = Math.max(1, Math.ceil((targetMs - nowMs) / 60_000));
+  let rel: string;
+  if (mins < 60) rel = `через ${mins} мин`;
+  else if (mins < 24 * 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    rel = m > 0 ? `через ${h} ч ${m} мин` : `через ${h} ч`;
+  } else {
+    const d = Math.floor(mins / 1440);
+    const h = Math.floor((mins % 1440) / 60);
+    rel = h > 0 ? `через ${d} дн. ${h} ч` : `через ${d} дн.`;
+  }
+  return `${datePart} (${rel})`;
+}
+
+function parseQuotaWindow(raw: unknown, id: string, customLabel?: string): UsageLimitWindow | undefined {
+  const w = asRecord(raw);
+  if (typeof w.usedPercent !== "number" || !Number.isFinite(w.usedPercent)) return undefined;
+  const usedPercent = Math.max(0, Math.min(100, Math.round(w.usedPercent)));
+  const windowMinutes = typeof w.windowDurationMins === "number" && Number.isFinite(w.windowDurationMins)
+    ? Math.round(w.windowDurationMins)
+    : undefined;
+  const resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt)
+    ? new Date(w.resetsAt * 1000).toISOString()
+    : undefined;
+  return {
+    id,
+    label: windowLabelRu(windowMinutes, customLabel),
+    usedPercent,
+    ...(windowMinutes !== undefined ? { windowMinutes } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+  };
+}
+
+function parseRateLimitsPayload(raw: unknown, prev?: AgentQuotaInfo): AgentQuotaInfo | undefined {
+  const r = asRecord(raw);
+  const directLimits = asRecord(r.rateLimits);
+  const rateLimits = Object.keys(directLimits).length > 0
+    ? directLimits
+    : ("primary" in r || "secondary" in r || "limitId" in r ? r : {});
+  const ordinaryUsageAllowed = typeof r.ordinaryUsageAllowed === "boolean" ? r.ordinaryUsageAllowed : undefined;
+  const upsell = asRecord(r.rateLimitUpsell);
+  const byId = asRecord(r.rateLimitsByLimitId);
+
+  const windows: UsageLimitWindow[] = [];
+  const primary = parseQuotaWindow(rateLimits.primary, "primary");
+  if (primary) windows.push(primary);
+  const secondary = parseQuotaWindow(rateLimits.secondary, "secondary");
+  if (secondary) windows.push(secondary);
+  for (const [key, val] of Object.entries(byId)) {
+    if (key === "codex") continue;
+    const bucket = asRecord(val);
+    const extraLabel = asText(bucket.limitName) ?? asText(bucket.normalModelSlug);
+    if (extraLabel && bucket.primary) {
+      const extraWin = parseQuotaWindow(bucket.primary, key, extraLabel);
+      if (extraWin) windows.push(extraWin);
+    }
+  }
+
+  const finalWindows = windows.length ? windows : prev?.windows ?? [];
+  if (finalWindows.length === 0 && !prev) return undefined;
+
+  const planType = asText(rateLimits.planType) ?? prev?.planType;
+  const creditsBalance = asText(asRecord(rateLimits.credits).balance) ?? prev?.creditsBalance;
+  const rateLimitReachedType = asText(rateLimits.rateLimitReachedType);
+  const exhausted = ordinaryUsageAllowed === false
+    || Boolean(rateLimitReachedType)
+    || rateLimits.spendControlReached === true
+    || finalWindows.some(w => (w.id === "primary" || w.id === "secondary") && w.usedPercent >= 100);
+
+  let resetsAt: string | undefined;
+  if (typeof upsell.reset_at === "number" && Number.isFinite(upsell.reset_at)) {
+    resetsAt = new Date(upsell.reset_at * 1000).toISOString();
+  } else if (exhausted) {
+    const maxed = finalWindows.filter(w => w.usedPercent >= 100 && w.resetsAt);
+    const pool = maxed.length ? maxed : finalWindows.filter(w => Boolean(w.resetsAt));
+    resetsAt = pool.sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0]?.resetsAt ?? prev?.resetsAt;
+  } else {
+    resetsAt = finalWindows[0]?.resetsAt ?? prev?.resetsAt;
+  }
+
+  const resetRu = formatResetTimeRu(resetsAt);
+  const summary = exhausted
+    ? `Лимит Codex исчерпан${resetRu ? ` · обновится ${resetRu}` : ""}`
+    : finalWindows.map(w => `${w.label}: ${w.usedPercent}%`).join(" · ");
+
+  return {
+    exhausted,
+    ...(planType ? { planType } : {}),
+    ...(summary ? { summary } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+    windows: finalWindows,
+    ...(creditsBalance !== undefined ? { creditsBalance } : {}),
+  };
+}
 
 function userMessageContent(content: unknown): string {
   const parts: string[] = [];
@@ -124,6 +246,8 @@ export class CodexChats implements CustomChatBackend {
   private defaultModel?: string;
   private defaultEffort?: string;
   private catalogLoaded = false;
+  private latestQuota?: AgentQuotaInfo;
+  private quotaFetchedAt = 0;
 
   constructor(
     private readonly opts: Omit<CodexAppServerOptions, "onNotification" | "onDisconnect" | "onServerRequest"> & {
@@ -318,10 +442,58 @@ export class CodexChats implements CustomChatBackend {
     return this.server.stop();
   }
 
-  async options(): Promise<{ configOptions?: unknown[]; subagentSettings?: SubagentSettings }> {
+  hasActiveWork(): boolean {
+    return this.turns.size > 0 || this.pendingApprovals.size > 0;
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    if (!this.sessions.has(sessionId)) return;
+    if (this.turns.has(sessionId) || [...this.pendingApprovals.values()].some(p => p.sessionId === sessionId)) return;
+    this.sessions.delete(sessionId);
+    await this.server.request("thread/unsubscribe", { threadId: sessionId }).catch(() => undefined);
+  }
+
+  private async refreshQuota(force = false): Promise<AgentQuotaInfo | undefined> {
+    if (!force && this.latestQuota && Date.now() - this.quotaFetchedAt < QUOTA_CACHE_TTL_MS) {
+      return this.latestQuota;
+    }
+    const res = await this.server.request("account/rateLimits/read", { excludeResetCreditDetails: true }).catch(() => undefined);
+    const parsed = parseRateLimitsPayload(res, this.latestQuota);
+    if (parsed) {
+      this.latestQuota = parsed;
+      this.quotaFetchedAt = Date.now();
+    }
+    return this.latestQuota;
+  }
+
+  private formatTurnError(sessionId: string, rawMsg?: string, errInfo?: string, modelOverride?: string): string {
+    const combined = `${errInfo ?? ""} ${rawMsg ?? ""}`;
+    const isLimit = /usage_limit|usageLimit|rateLimit|rate_limit|hit your usage limit|out of codex messages|credits_depleted|spendLimit/i.test(combined)
+      || (this.latestQuota?.exhausted === true && !rawMsg);
+    if (!isLimit) {
+      return `Ошибка Codex: ${rawMsg ?? errInfo ?? "неизвестная ошибка"}`;
+    }
+    const modelLabel = modelOverride ?? this.sessionPrefs.get(sessionId)?.model ?? "Codex";
+    const windowsPart = this.latestQuota?.windows.length
+      ? ` (${this.latestQuota.windows.map(w => `${w.label}: ${w.usedPercent}%`).join(", ")})`
+      : "";
+    const resetFromQuota = formatResetTimeRu(this.latestQuota?.resetsAt);
+    const tryAgainMatch = /try again (?:at|in|after)\s+([^.\n]+)/i.exec(rawMsg ?? "")?.[1]?.trim();
+    const resetLine = resetFromQuota
+      ? `Лимит обновится ${resetFromQuota}.`
+      : tryAgainMatch ? `Повторить можно: ${tryAgainMatch}.` : "";
+    return [
+      `Превышен лимит запросов для модели ${modelLabel}${windowsPart}.`,
+      ...(resetLine ? [resetLine] : []),
+      "Дождитесь обновления лимита, пополните кредиты или выберите другую модель вверху экрана.",
+    ].join("\n");
+  }
+
+  async options(): Promise<{ configOptions?: unknown[]; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
     await this.server.start();
     await this.ensureCatalog();
-    return { configOptions: this.optionsFor() };
+    const quota = await this.refreshQuota();
+    return { configOptions: this.optionsFor(), ...(quota ? { quota } : {}) };
   }
 
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] }> {
@@ -577,15 +749,38 @@ export class CodexChats implements CustomChatBackend {
     const cwd = asText(thread.cwd);
     if (!cwd) throw new Error("Codex chat or its workspace was not found");
     await this.opts.validateCwd?.(cwd);
-    const messages = asArray(thread.turns).flatMap(turn => asArray(asRecord(turn).items))
-      .map(codexItemMessage).filter(message => message !== undefined);
-    const base = { sessionId, cwd, title: asText(thread.name) || asText(thread.preview)?.slice(0, 120), ...recentHistory(messages) };
-    const pref = this.ensureSessionSettings(sessionId, { cwd, model: asText(thread.model) });
+    const quota = await this.refreshQuota();
+    const threadModel = asText(thread.model);
+    const rawMessages: ChatMessage[] = [];
+    for (const turn of asArray(thread.turns)) {
+      const turnRec = asRecord(turn);
+      for (const item of asArray(turnRec.items)) {
+        const msg = codexItemMessage(item);
+        if (msg) rawMessages.push(msg);
+      }
+      const turnErr = asRecord(turnRec.error);
+      const rawErr = asText(turnErr.message);
+      const errInfo = asText(turnErr.codexErrorInfo ?? turnErr.codex_error_info);
+      if (rawErr || (turnRec.status === "failed" && errInfo)) {
+        const formatted = this.formatTurnError(sessionId, rawErr, errInfo, threadModel);
+        rawMessages.push({
+          id: `${asText(turnRec.id) ?? "turn"}:error`,
+          at: isoDate(typeof turnRec.completedAt === "number" ? turnRec.completedAt * 1000 : turnRec.completedAt),
+          role: "assistant",
+          text: `⚠️ ${formatted}`,
+        });
+      }
+    }
+    const base = { sessionId, cwd, title: asText(thread.name) || asText(thread.preview)?.slice(0, 120), ...recentHistory(rawMessages) };
+    const pref = this.ensureSessionSettings(sessionId, { cwd, model: threadModel });
     const threadOpts = this.threadOptionsFor(pref);
 
     try {
       const resumed = asRecord(await this.server.request("thread/resume", { threadId: sessionId, ...threadOpts }));
       this.sessions.add(sessionId);
+      for (const other of [...this.sessions]) {
+        if (other !== sessionId && !this.turns.has(other)) void this.closeSession(other);
+      }
       const resumedThread = asRecord(resumed.thread);
       const modelFromResume = asText(resumed.model ?? resumedThread.model);
       if (modelFromResume) pref.model = modelFromResume;
@@ -596,6 +791,7 @@ export class CodexChats implements CustomChatBackend {
         ...base,
         title: asText(resumedThread.name) || asText(resumed.thread) || base.title,
         ...(configOptions.length ? { configOptions } : {}),
+        ...(quota ? { quota } : {}),
         permissionMode: pref.permissionMode,
         autoApprove: pref.permissionMode === "full" || undefined,
       };
@@ -610,12 +806,16 @@ export class CodexChats implements CustomChatBackend {
           await this.server.request("thread/resume", { threadId: forkId, ...threadOpts });
           await this.server.request("thread/name/set", { threadId: forkId, name: (base.title || "Чат") + " · телефон" }).catch(() => undefined);
           this.sessions.add(forkId);
+          for (const other of [...this.sessions]) {
+            if (other !== forkId && !this.turns.has(other)) void this.closeSession(other);
+          }
           const configOptions = this.optionsFor(forkId);
           return {
             ...base,
             sessionId: forkId,
             forkedFrom: sessionId,
             ...(configOptions.length ? { configOptions } : {}),
+            ...(quota ? { quota } : {}),
             permissionMode: pref.permissionMode,
             autoApprove: pref.permissionMode === "full" || undefined,
             notice: "Оригинал открыт в Codex на компьютере. Создана копия чата — продолжайте здесь; изменения не затронут исходный тред.",
@@ -627,6 +827,7 @@ export class CodexChats implements CustomChatBackend {
       return {
         ...base,
         readOnly: true,
+        ...(quota ? { quota } : {}),
         notice: "Этот чат открыт в Codex на компьютере. История доступна, но продолжить можно после закрытия чата или из Codex Desktop.",
       };
     }
@@ -661,19 +862,32 @@ export class CodexChats implements CustomChatBackend {
       model: model ?? asText(result.model ?? thread.model) ?? initialPref.model,
       effort: asText(result.reasoningEffort) ?? initialPref.effort,
     });
+    const quota = await this.refreshQuota();
     const configOptions = this.optionsFor(sessionId);
     return {
       sessionId,
       cwd: pref.cwd ?? cwd,
       ...(configOptions.length ? { configOptions } : {}),
+      ...(quota ? { quota } : {}),
       permissionMode: pref.permissionMode,
       autoApprove: pref.permissionMode === "full" || undefined,
     };
   }
 
-  async prompt(sessionId: string, promptInput: string | unknown[]): Promise<{ stopReason: StopReason }> {
-    if (!this.sessions.has(sessionId)) throw new Error("Open the Codex chat before sending a prompt");
+  async prompt(sessionId: string, promptInput: string | unknown[]): Promise<{ stopReason: StopReason; error?: string; quota?: AgentQuotaInfo }> {
     if (this.turns.has(sessionId)) throw new Error("Codex is already responding in this chat");
+    if (!this.sessions.has(sessionId)) {
+      let knownPref = this.sessionPrefs.get(sessionId);
+      if (!knownPref?.cwd) {
+        const readRes = asRecord(await this.server.request("thread/read", { threadId: sessionId, includeTurns: true }).catch(() => ({})));
+        const readCwd = asText(asRecord(readRes.thread).cwd);
+        if (!readCwd) throw new Error("Open the Codex chat before sending a prompt");
+        await this.opts.validateCwd?.(readCwd);
+        knownPref = this.ensureSessionSettings(sessionId, { cwd: readCwd, model: asText(asRecord(readRes.thread).model) });
+      }
+      await this.server.request("thread/resume", { threadId: sessionId, ...this.threadOptionsFor(knownPref) });
+      this.sessions.add(sessionId);
+    }
     const pref = this.ensureSessionSettings(sessionId);
     let finish!: PendingTurn["finish"];
     const done = new Promise<StopReason>(resolve => { finish = resolve; });
@@ -702,15 +916,43 @@ export class CodexChats implements CustomChatBackend {
       };
       if (pref.model) extra.model = pref.model;
       if (pref.effort) extra.effort = pref.effort;
-      const result = asRecord(await this.server.request("turn/start", {
-        threadId: sessionId, input, ...extra,
-      }));
+      let result: Record<string, unknown>;
+      try {
+        result = asRecord(await this.server.request("turn/start", {
+          threadId: sessionId, input, ...extra,
+        }));
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (extra.effort && /effort|reasoning/i.test(errMsg)) {
+          delete extra.effort;
+          pref.effort = undefined;
+          result = asRecord(await this.server.request("turn/start", {
+            threadId: sessionId, input, ...extra,
+          }));
+        } else {
+          throw err;
+        }
+      }
       turn.turnId = asText(asRecord(result.turn).id) ?? turn.turnId;
       if (!turn.turnId) throw new Error("Codex did not return a turn ID");
       if (turn.cancelled && this.turns.get(sessionId) === turn) await this.interrupt(sessionId, turn);
       const stopReason = await turn.done;
+      if (stopReason === "error") {
+        await this.refreshQuota(true);
+        if (turn.rawErrorMessage || turn.errorInfo || this.latestQuota?.exhausted) {
+          const formatted = this.formatTurnError(sessionId, turn.rawErrorMessage, turn.errorInfo);
+          turn.errorMessage = formatted;
+          if (turn.streamed.size === 0) {
+            this.chunk(sessionId, "agent_message_chunk", `⚠️ ${formatted}`);
+          }
+        }
+      }
       this.opts.onTurnFinished?.(sessionId, stopReason);
-      return { stopReason };
+      return {
+        stopReason,
+        ...(turn.errorMessage ? { error: turn.errorMessage } : {}),
+        ...(stopReason === "error" && this.latestQuota ? { quota: this.latestQuota } : {}),
+      };
     } finally {
       if (this.turns.get(sessionId) === turn) this.turns.delete(sessionId);
     }
@@ -729,21 +971,47 @@ export class CodexChats implements CustomChatBackend {
   }
 
   private notification(method: string, params: Record<string, unknown>): void {
+    if (method === "account/rateLimits/updated") {
+      const updatedQuota = parseRateLimitsPayload(params, this.latestQuota);
+      if (updatedQuota) {
+        this.latestQuota = updatedQuota;
+        this.quotaFetchedAt = Date.now();
+        for (const sid of this.sessions) {
+          this.update(sid, { sessionUpdate: "quota_update", quota: updatedQuota });
+        }
+      }
+      return;
+    }
     const sessionId = asText(params.threadId);
     if (!sessionId) return;
     const pending = this.turns.get(sessionId);
     if (!pending) return;
     const turn = asRecord(params.turn);
     const turnId = asText(turn.id ?? params.turnId);
+    if (method === "error") {
+      if (turnId && pending.turnId && pending.turnId !== turnId) return;
+      if (params.willRetry === true) return;
+      const err = asRecord(params.error);
+      const msg = asText(err.message) ?? asText(params.message);
+      if (msg) pending.errorMessage = msg;
+      return;
+    }
     if (!turnId || (pending.turnId && pending.turnId !== turnId)) return;
     switch (method) {
       case "turn/started":
         pending.turnId = turnId;
         break;
-      case "turn/completed":
+      case "turn/completed": {
         this.turns.delete(sessionId);
-        pending.finish(turn.status === "completed" ? "end_turn" : turn.status === "interrupted" ? "cancelled" : "error");
+        const stopReason: StopReason = turn.status === "completed" ? "end_turn" : turn.status === "interrupted" ? "cancelled" : "error";
+        if (stopReason === "error") {
+          const turnErr = asRecord(turn.error);
+          pending.rawErrorMessage = asText(turnErr.message) ?? pending.errorMessage;
+          pending.errorInfo = asText(turnErr.codexErrorInfo ?? turnErr.codex_error_info);
+        }
+        pending.finish(stopReason);
         break;
+      }
       case "item/agentMessage/delta":
       case "item/reasoning/summaryTextDelta":
       case "item/reasoning/textDelta": {

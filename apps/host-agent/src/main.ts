@@ -52,13 +52,14 @@ async function run(config: HostConfig, home: string): Promise<void> {
       publishStatus();
       emit("agents.changed", { agents: registry.list() });
     }, () => logger.warn("Skipped an invalid agent in config.json"));
+    const dsh = new DshWebSupervisor();
     const acp = new AcpManager(home, config.allowedWorkspaces, (id, value, error) => registry.status(id, value, error), logger,
-      undefined, event => emit("agent.notification", event));
+      undefined, event => emit("agent.notification", event), () => dsh.stop());
     const exec = new ExecManager(config.hostId, home, config.allowedWorkspaces, (topic, payload) => emit(topic, payload),
       (id, running, failed) => registry.status(id, running ? "running" : failed ? "error" : "stopped",
         failed && !running ? "Task process failed" : null),
       () => logger.error("Could not load or save task history"));
-    const dsh = new DshWebSupervisor();
+    const allowedUiPorts = new Set<number>();
     const tunnel = new Tunnel(config, {
       info,
       frame: handle,
@@ -68,6 +69,7 @@ async function run(config: HostConfig, home: string): Promise<void> {
         if (value === "online") exec.publishFinished();
       },
       disconnect: () => acp.disconnect(),
+      isPortAllowed: port => allowedUiPorts.has(port),
     }, logger);
 
     function info(): HostInfo {
@@ -101,7 +103,9 @@ async function run(config: HostConfig, home: string): Promise<void> {
     }
 
     async function stopAgent(id: string): Promise<void> {
+      const prevDshPort = id === "dsh" ? dsh.currentPort : undefined;
       await Promise.all([acp.stop(id), exec.stopAgent(id), id === "dsh" ? dsh.stop() : undefined]);
+      if (prevDshPort) allowedUiPorts.delete(prevDshPort);
       registry.status(id, "stopped");
     }
 
@@ -162,11 +166,16 @@ async function run(config: HostConfig, home: string): Promise<void> {
           case "ui.bootstrap": {
             const agent = registry.active(id);
             if (!agent.info.capabilities.webUi) throw new HostError("agent-error", "Agent has no Web UI");
-            if (id === "dsh") {
-              const cwd = agent.info.cwd ? await validateCwd(agent.info.cwd, config.allowedWorkspaces) : undefined;
-              return dsh.bootstrap(agent.command, route, agent.env, cwd);
-            }
-            return bootstrapAntigravity(route.uiMountBase);
+            const boot = id === "dsh"
+              ? await dsh.bootstrap(
+                  agent.command,
+                  route,
+                  agent.env,
+                  agent.info.cwd ? await validateCwd(agent.info.cwd, config.allowedWorkspaces) : undefined,
+                )
+              : await bootstrapAntigravity(route.uiMountBase);
+            allowedUiPorts.add(boot.port);
+            return boot;
           }
           case "sessions.list":
             return acp.sessions(registry.active(id, "acp"), optionalString(data.cwd, "cwd"));

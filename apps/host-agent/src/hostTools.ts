@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { GitSummaryResult, HostLogsResult, WorkspaceBrowseEntry, WorkspaceBrowseResult } from "@agentdeck/protocol";
-import { HostError, validateCwd } from "./util.ts";
+import { HostError, isSensitivePath, validateCwd } from "./util.ts";
 
 const runExecFile = promisify(execFile);
 
@@ -42,6 +42,9 @@ export async function validateWorkspaceRoots(paths: unknown): Promise<string[]> 
     } catch {
       throw new HostError("bad-request", `Workspace directory does not exist: ${trimmed}`);
     }
+    if (isSensitivePath(canonical)) {
+      throw new HostError("forbidden", `Workspace path is restricted: ${trimmed}`);
+    }
     if (!resolved.includes(canonical)) resolved.push(canonical);
   }
   return resolved;
@@ -58,6 +61,9 @@ export async function browseWorkspaces(allowedRoots: string[], requestedPath?: s
   } catch {
     throw new HostError("bad-request", "Directory does not exist");
   }
+  if (isSensitivePath(canonical)) {
+    throw new HostError("forbidden", "Directory access is restricted");
+  }
 
   const parentRaw = process.platform === "win32" ? win32.dirname(canonical) : dirname(canonical);
   const parent = parentRaw && parentRaw !== canonical ? parentRaw : null;
@@ -66,7 +72,7 @@ export async function browseWorkspaces(allowedRoots: string[], requestedPath?: s
     throw new HostError("forbidden", "Cannot read directory");
   });
   const entries: WorkspaceBrowseEntry[] = dirents
-    .filter(d => d.isDirectory() && d.name !== ".git" && d.name !== "node_modules")
+    .filter(d => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules" && !isSensitivePath(join(canonical, d.name)))
     .sort((a, b) => a.name.localeCompare(b.name))
     .slice(0, 200)
     .map(d => ({ name: d.name, path: join(canonical, d.name), isDir: true }));

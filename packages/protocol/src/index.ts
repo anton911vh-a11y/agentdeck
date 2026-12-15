@@ -180,6 +180,23 @@ export interface ChatListResult {
   chats: ChatSummary[];
 }
 
+export interface UsageLimitWindow {
+  id?: string;
+  label: string;
+  usedPercent: number;
+  windowMinutes?: number;
+  resetsAt?: IsoDate;
+}
+
+export interface AgentQuotaInfo {
+  exhausted: boolean;
+  planType?: string;
+  summary?: string;
+  resetsAt?: IsoDate;
+  windows: UsageLimitWindow[];
+  creditsBalance?: string;
+}
+
 export interface ChatOpenResult {
   sessionId: string;
   title?: string;
@@ -188,10 +205,13 @@ export interface ChatOpenResult {
   /** ACP/MCP-style config options (model, reasoning effort, mode...). */
   configOptions?: unknown[];
   models?: unknown;
+  quota?: AgentQuotaInfo;
   /** True when only the newest part of a long history was returned. */
   truncated?: boolean;
   /** History is viewable but the session cannot accept prompts (e.g. opened in DSH desktop). */
   readOnly?: boolean;
+  /** True when the desktop lock can be released remotely so the original chat can continue. */
+  canTakeover?: boolean;
   /** True when a locked chat can be forked into a writable copy via x/chats/fork. */
   canFork?: boolean;
   /** True when full auto-approve is active for this session. */
@@ -254,6 +274,7 @@ export interface ChatNewResult {
   cwd: string;
   configOptions?: unknown[];
   models?: unknown;
+  quota?: AgentQuotaInfo;
   permissionMode?: PermissionMode;
   autoApprove?: boolean;
 }

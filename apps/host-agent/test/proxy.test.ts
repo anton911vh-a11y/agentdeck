@@ -68,6 +68,16 @@ it("streams a chunked body, preserves Host, path and cookies, and aborts a local
   }
 });
 
+it("blocks loopback proxy requests to unapproved ports when isPortAllowed is set", async () => {
+  const frames: TunnelFrame[] = [];
+  const proxy = new LocalProxy(frame => frames.push(frame), () => 0, port => port === 19001);
+  proxy.handle({ type: "http.open", streamId: "h-deny", method: "GET", path: "/", headers: { "x-agentdeck-port": "18080" }, hasBody: false });
+  proxy.handle({ type: "ws.open", streamId: "ws-deny", path: "/", headers: { "x-agentdeck-port": "18080" } });
+  expect(frames).toContainEqual(expect.objectContaining({ type: "http.error", streamId: "h-deny", code: "connect-failed" }));
+  expect(frames).toContainEqual(expect.objectContaining({ type: "ws.close", streamId: "ws-deny", code: 1008 }));
+  proxy.disconnect();
+});
+
 it("multiplexes hello, ping, commands, HTTP and WebSocket across a relay connection and reconnects", async () => {
   const local = http.createServer((req, res) => res.end(`${req.headers.host}${req.url}`));
   const localWs = new WebSocketServer({ server: local });

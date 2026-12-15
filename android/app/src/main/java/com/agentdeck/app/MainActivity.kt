@@ -712,7 +712,7 @@ private fun SettingsScreen(container: AppContainer, vm: AccountViewModel, sessio
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { copyToClipboard(context, "Доступ AgentDeck", shareText) }) {
+                        FilledTonalButton(onClick = { copyToClipboard(context, "Доступ AgentDeck", shareText, sensitive = true) }) {
                             Text("Копировать")
                         }
                         OutlinedButton(onClick = {

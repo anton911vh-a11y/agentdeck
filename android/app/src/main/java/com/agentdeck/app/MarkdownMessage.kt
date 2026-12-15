@@ -1,10 +1,13 @@
 package com.agentdeck.app
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -161,9 +164,15 @@ internal fun parseInlineMarkdown(text: String): AnnotatedString = buildAnnotated
     if (cursor < text.length) append(text.substring(cursor))
 }
 
-internal fun copyToClipboard(context: Context, label: String, text: String) {
+internal fun copyToClipboard(context: Context, label: String, text: String, sensitive: Boolean = false) {
     val cm = context.getSystemService(ClipboardManager::class.java)
-    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+    val clip = ClipData.newPlainText(label, text)
+    if (sensitive && Build.VERSION.SDK_INT >= 33) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cm?.setPrimaryClip(clip)
     Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
 }
 

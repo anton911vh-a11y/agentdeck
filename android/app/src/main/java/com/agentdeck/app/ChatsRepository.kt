@@ -79,19 +79,21 @@ private data class HistoryMessage(
 private data class OpenChat(
     val sessionId: String, val cwd: String, val title: String? = null,
     val messages: List<HistoryMessage>, val truncated: Boolean = false,
-    val readOnly: Boolean = false, val canFork: Boolean = false,
+    val readOnly: Boolean = false, val canTakeover: Boolean = false, val canFork: Boolean = false,
     val autoApprove: Boolean = false, val permissionMode: String? = null, val notice: String? = null,
 )
 
 internal data class ChatSnapshot(
     val sessionId: String, val cwd: String, val title: String?, val conversation: Conversation,
-    val truncated: Boolean, val readOnly: Boolean = false, val canFork: Boolean = false,
+    val truncated: Boolean, val readOnly: Boolean = false, val canTakeover: Boolean = false, val canFork: Boolean = false,
     val autoApprove: Boolean = false, val permissionMode: String? = null, val notice: String? = null,
+    val quota: AgentQuota? = null,
 )
 
 internal data class ChatOptionsSnapshot(
     val options: List<ConfigOption> = emptyList(),
     val subagentSettings: SubagentSettings? = null,
+    val quota: AgentQuota? = null,
 )
 
 internal fun chatSnapshot(result: JsonObject): ChatSnapshot {
@@ -108,7 +110,8 @@ internal fun chatSnapshot(result: JsonObject): ChatSnapshot {
         }
     }
     return ChatSnapshot(snapshot.sessionId, snapshot.cwd, snapshot.title, Conversation(items).withOptions(result),
-        snapshot.truncated, snapshot.readOnly, snapshot.canFork, snapshot.autoApprove, snapshot.permissionMode, snapshot.notice)
+        snapshot.truncated, snapshot.readOnly, snapshot.canTakeover, snapshot.canFork, snapshot.autoApprove,
+        snapshot.permissionMode, snapshot.notice, parseAgentQuota(result["quota"]))
 }
 
 internal fun buildPromptBlocks(text: String, attachments: List<PendingAttachment>): JsonArray = buildJsonArray {
@@ -148,7 +151,7 @@ internal class ChatsRepository(private val relay: Relay) {
         val result = peer.request("x/chats/options")
         val opts = configOptions(result["configOptions"])
         val sub = runCatching { result["subagentSettings"].takeUnless { it == null || it is JsonNull }?.decode<SubagentSettings>() }.getOrNull()
-        return ChatOptionsSnapshot(opts, sub)
+        return ChatOptionsSnapshot(opts, sub, parseAgentQuota(result["quota"]))
     }
 
     suspend fun open(peer: AcpPeer, id: String, apply: (ChatSnapshot) -> Unit) {
@@ -157,6 +160,10 @@ internal class ChatsRepository(private val relay: Relay) {
 
     suspend fun fork(peer: AcpPeer, id: String, apply: (ChatSnapshot) -> Unit) {
         peer.request("x/chats/fork", fields("chatId" to id), timeout = 120_000, onResult = { apply(chatSnapshot(it)) })
+    }
+
+    suspend fun takeover(peer: AcpPeer, id: String, apply: (ChatSnapshot) -> Unit) {
+        peer.request("x/chats/takeover", fields("chatId" to id), timeout = 120_000, onResult = { apply(chatSnapshot(it)) })
     }
 
     suspend fun create(peer: AcpPeer, cwd: String, model: String?, apply: (ChatSnapshot) -> Unit) {

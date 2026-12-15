@@ -22,6 +22,7 @@ ssh root@SERVER_IP 'install -d -m 0750 /etc/agentdeck; cat > /etc/agentdeck/rela
 PUBLIC_URL=https://relay.example.com:8444
 RELAY_SECRET=$(openssl rand -hex 32)
 ALLOW_REGISTRATION=false
+TRUST_PROXY=true
 EOF
 chmod 600 /etc/agentdeck/relay.env
 systemctl daemon-reload && systemctl enable --now agentdeck-relay

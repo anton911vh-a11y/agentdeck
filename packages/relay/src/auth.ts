@@ -21,10 +21,13 @@ function userDto({ id, email, displayName, role, createdAt }: StoredUser): User 
 }
 
 export class Auth {
-  constructor(private store: Store, private secure: boolean, private allowRegistration: boolean) {}
+  constructor(private store: Store, private secure: boolean, private allowRegistration: boolean | "first-user") {}
 
   async register(body: Record<string, unknown>) {
-    if (!this.allowRegistration) throw new ApiError(403, "forbidden", "Registration is disabled");
+    if (this.allowRegistration === false) throw new ApiError(403, "forbidden", "Registration is disabled");
+    if (this.allowRegistration === "first-user" && this.store.snapshot.users.length > 0) {
+      throw new ApiError(403, "forbidden", "Registration is disabled");
+    }
     const email = this.email(body);
     const password = this.password(body);
     if (password.length < 8) throw badRequest("Password must have at least 8 characters");
@@ -197,6 +200,9 @@ export class Auth {
     const tokens = this.tokens(id);
     this.store.update(data => {
       if (register) {
+        if (this.allowRegistration === "first-user" && data.users.length > 0) {
+          throw new ApiError(403, "forbidden", "Registration is disabled");
+        }
         if (data.users.some(row => row.email === user.email)) {
           throw new ApiError(409, "conflict", "Email is already registered");
         }

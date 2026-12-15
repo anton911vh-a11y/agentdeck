@@ -3,7 +3,11 @@ package com.agentdeck.app
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.net.http.SslCertificate
+import android.net.http.SslError
+import android.os.Build
 import android.webkit.*
+import java.security.MessageDigest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +26,6 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 internal data class WebLocation(val url: HttpUrl, val mount: HttpUrl) {
@@ -60,6 +63,10 @@ internal class WebViewModel(private val relay: Relay, private val hostId: String
     }
 
     fun initialUrl(location: WebLocation) = (openedMount ?: location.url).toString()
+
+    fun pinnedFingerprint(origin: String): String? = relay.pinnedFingerprintFor(origin)
+
+    suspend fun downloadClient(origin: String): OkHttpClient = relay.webDownloadClientFor(origin)
 }
 
 internal fun clearWebCookies() {
@@ -80,8 +87,6 @@ internal fun WebScreen(vm: WebViewModel, back: () -> Unit) {
     var failedRenderer by remember { mutableStateOf<HttpUrl?>(null) }
     var upload by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var download by remember { mutableStateOf<Download?>(null) }
-    val client = remember { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .callTimeout(3, TimeUnit.MINUTES).build() }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         upload?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
         upload = null
@@ -91,6 +96,9 @@ internal fun WebScreen(vm: WebViewModel, back: () -> Unit) {
         download = null
         if (uri != null && item != null) scope.launch {
             try {
+                val urlOrigin = item.url.toHttpUrlOrNull()?.let(::httpOrigin)
+                    ?: throw RelayError("Некорректный адрес загрузки")
+                val client = vm.downloadClient(urlOrigin)
                 withContext(Dispatchers.IO) {
                     val request = Request.Builder().url(item.url).apply {
                         item.cookie?.let { header("Cookie", it) }
@@ -167,6 +175,30 @@ internal fun WebScreen(vm: WebViewModel, back: () -> Unit) {
                                         401, 403 -> "Веб-сеанс истёк. Переподключитесь или войдите снова"
                                         503 -> "Компьютер не в сети"
                                         else -> "Не удалось открыть интерфейс (HTTP ${response.statusCode})"
+                                    }
+                                }
+
+                                override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                                    val failedUrl = error.url?.toHttpUrlOrNull()
+                                    val expectedPin = vm.pinnedFingerprint(httpOrigin(current.mount))
+                                    val certBytes = if (Build.VERSION.SDK_INT >= 29) {
+                                        error.certificate?.x509Certificate?.encoded
+                                    } else {
+                                        null
+                                    } ?: error.certificate?.let {
+                                        @Suppress("DEPRECATION")
+                                        SslCertificate.saveState(it).getByteArray("x509-certificate")
+                                    }
+                                    val actualPin = certBytes?.let { bytes ->
+                                        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                                    }
+                                    if (failedUrl != null && current.contains(failedUrl) &&
+                                        expectedPin != null && actualPin != null && actualPin.equals(expectedPin, ignoreCase = true)
+                                    ) {
+                                        handler.proceed()
+                                    } else {
+                                        handler.cancel()
+                                        pageError = "Ошибка проверки TLS-сертификата сервера"
                                     }
                                 }
 

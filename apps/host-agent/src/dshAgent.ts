@@ -445,6 +445,7 @@ async function listeningPort(pid: number, signal: AbortSignal): Promise<number> 
 interface WebRun {
   child: ChildProcess;
   routeKey: string;
+  port?: number;
   result: Promise<UiBootstrap>;
   interrupt: () => void;
 }
@@ -452,6 +453,10 @@ interface WebRun {
 export class DshWebSupervisor {
   private run?: WebRun;
   private closing = false;
+
+  get currentPort(): number | undefined {
+    return this.run?.port;
+  }
 
   async bootstrap(command: string, route: UiRoute, env?: Record<string, string>, cwd?: string): Promise<UiBootstrap> {
     const publicUrl = new URL(route.uiMountBase, route.publicUrl).href;
@@ -510,6 +515,7 @@ export class DshWebSupervisor {
           }
           if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
           finish();
+          if (this.run?.child === child) this.run.port = port;
           resolve({ tokenUrl: url.href, port, publicPath: route.uiMountBase });
         })().catch(() => {
           if (!controller.signal.aborted) fail("DSH Web UI reported an invalid URL or loopback port");

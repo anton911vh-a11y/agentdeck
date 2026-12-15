@@ -1,6 +1,9 @@
 import { tmpdir } from "node:os";
 import type { AcpSessionUpdate } from "@agentdeck/protocol";
-import type { ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary, PermissionMode, SubagentSettings } from "@agentdeck/protocol";
+import type {
+  AgentQuotaInfo, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary, PermissionMode,
+  SubagentSettings,
+} from "@agentdeck/protocol";
 
 export const PERMISSION_MODE_OPTIONS = [
   { value: "plan", name: "По плану", description: "Только анализ и составление плана без изменений" },
@@ -18,7 +21,8 @@ export interface ChatProvider {
   open(chatId: string): Promise<ChatOpenResult>;
   "new"(request: ChatNewRequest): Promise<ChatNewResult>;
   fork?(chatId: string): Promise<ChatOpenResult>;
-  options?(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings }>;
+  takeover?(chatId: string): Promise<ChatOpenResult>;
+  options?(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }>;
   setConfigOption?(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] }>;
   setSyntheticOption?(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] } | undefined>;
   setPermissionMode?(sessionId: string | undefined, mode: PermissionMode, all?: boolean): Promise<void> | void;
@@ -28,8 +32,10 @@ export interface ChatProvider {
 export interface CustomChatBackend extends ChatProvider {
   initialize(): Promise<unknown>;
   stop(): Promise<void>;
-  prompt(sessionId: string, blocks: unknown[]): Promise<{ stopReason: "end_turn" | "cancelled" | "error" }>;
+  prompt(sessionId: string, blocks: unknown[]): Promise<{ stopReason: "end_turn" | "cancelled" | "error"; error?: string; quota?: AgentQuotaInfo }>;
   cancel(sessionId: string): Promise<void>;
+  closeSession?(sessionId: string): Promise<void>;
+  hasActiveWork?(): boolean;
   setAutoApprove?(sessionId: string, enabled: boolean): void;
   setPermissionMode?(sessionId: string | undefined, mode: PermissionMode, all?: boolean): void;
   answerPermission?(rpcId: string, response: unknown): boolean;

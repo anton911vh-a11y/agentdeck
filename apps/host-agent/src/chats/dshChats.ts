@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { zstdCompressSync } from "node:zlib";
 import { decompress } from "fzstd";
 import { isPermissionMode, type AcpHub } from "@agentdeck/acp-bridge";
@@ -9,22 +12,36 @@ import type {
   ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary, ChatToolCall,
   PermissionMode, SubagentModelRef, SubagentSettings,
 } from "@agentdeck/protocol";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
+import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, readJson, saveAgentPrefs, writeJson } from "../config.ts";
 import { readDshDesktopCatalog } from "../dshAgent.ts";
 import {
   asArray, asRecord, asText, isoDate, newAcpSession, PERMISSION_MODE_OPTIONS, PLAN_MODE_PROMPT_PREFIX,
   recentHistory, sessionOptions, textBlocks, toolText, type ChatProvider,
 } from "./types.ts";
 
+const execFileAsync = promisify(execFile);
+
 interface DshHistory {
   messages: ChatMessage[];
   title?: string;
+  cwd?: string;
+}
+
+interface StoredDshChat {
+  id: string;
+  title: string;
+  cwd: string;
+  model?: string;
+  forkedFrom?: string;
+  updatedAt: string;
 }
 
 export interface DshChatsOptions {
   deckHome?: string;
   syntheticOptions?: boolean;
   probeCwd?: () => string | undefined;
+  stopWebUi?: () => Promise<void> | void;
+  agentPid?: () => number | undefined;
   onSubagentPrefsChanged?: () => Promise<void> | void;
   onPermissionModeChanged?: (mode: PermissionMode) => Promise<void> | void;
   isPrompting?: (sessionId: string) => boolean;
@@ -43,6 +60,7 @@ export function parseDshLog(compressed: Uint8Array): DshHistory {
   const messages: ChatMessage[] = [];
   const tools = new Map<string, ChatToolCall>();
   let title: string | undefined;
+  let cwd: string | undefined;
   const lines = Buffer.from(decompress(compressed)).toString("utf8").split("\n");
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
@@ -57,6 +75,9 @@ export function parseDshLog(compressed: Uint8Array): DshHistory {
     const at = isoDate(event.time);
     const id = "dsh-" + (event.seq ?? index);
     switch (event.type) {
+      case "session":
+        cwd = asText(event.cwd) ?? cwd;
+        break;
       case "session/title":
         title = asText(data.title) ?? title;
         break;
@@ -108,7 +129,7 @@ export function parseDshLog(compressed: Uint8Array): DshHistory {
       }
     }
   }
-  return { messages, title };
+  return { messages, title, cwd };
 }
 
 function formatForkContext(messages: ChatMessage[], title?: string): string {
@@ -324,10 +345,55 @@ export class DshChats implements ChatProvider {
     };
   }
 
+  private storedChatsPath(): string {
+    return join(this.deckHome, "dsh-chats.json");
+  }
+
+  private loadStoredChats(): Record<string, StoredDshChat> {
+    try {
+      const raw = readJson(this.storedChatsPath());
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+      const out: Record<string, StoredDshChat> = {};
+      for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+        const rec = asRecord(val);
+        const id = asText(rec.id) ?? key;
+        const cwd = asText(rec.cwd);
+        const title = asText(rec.title);
+        const updatedAt = asText(rec.updatedAt);
+        if (id && cwd && title && updatedAt) {
+          out[id] = {
+            id,
+            cwd,
+            title,
+            updatedAt,
+            model: asText(rec.model),
+            forkedFrom: asText(rec.forkedFrom),
+          };
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  private saveStoredChat(entry: StoredDshChat): void {
+    try {
+      const current = this.loadStoredChats();
+      current[entry.id] = entry;
+      const entries = Object.values(current)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 200);
+      writeJson(this.storedChatsPath(), Object.fromEntries(entries.map(item => [item.id, item])));
+    } catch {
+      // Ignore persistence failures on read-only or ephemeral test homes.
+    }
+  }
+
   /**
    * Main chats exactly as the Harness sidebar shows them: the workspace registry
-   * (workspace.json) lists the root sessions belonging to each project. Sessions
-   * that are not in that registry are subagent/background/test chats and stay hidden.
+   * (workspace.json) lists the root sessions belonging to each project, plus persistent
+   * phone-created chats and copies stored by AgentDeck.
    */
   async list(): Promise<ChatSummary[]> {
     const registryPath = join(this.home, "storages", "workspace.json");
@@ -340,16 +406,55 @@ export class DshChats implements ChatProvider {
     const workspaces = asRecord(asRecord(asRecord(registry?.tables).workspaces));
     const ordered = Object.values(workspaces).map(asRecord)
       .sort((a, b) => Number(b.updatedAt ? Date.parse(String(b.updatedAt)) : 0) - Number(a.updatedAt ? Date.parse(String(a.updatedAt)) : 0));
-    if (ordered.length === 0) return [];
     const result: ChatSummary[] = [];
+    const seenIds = new Set<string>();
+    const workspaceByPath = new Map<string, { project: string; projectPath?: string; order: number }>();
+
     for (const [index, workspace] of ordered.entries()) {
       const project = asText(workspace.title) || basename(asText(workspace.path) ?? "");
       const projectPath = asText(workspace.path);
+      if (projectPath) workspaceByPath.set(projectPath, { project, projectPath, order: index });
       const ids = asArray(workspace.sessionIds).filter((id): id is string => typeof id === "string");
       const summaries = await Promise.all(ids.map(id => this.summary(id)));
       const visible = summaries.filter((chat): chat is ChatSummary => chat !== undefined)
         .sort((a, b) => (b.updatedAt ? Date.parse(b.updatedAt) : 0) - (a.updatedAt ? Date.parse(a.updatedAt) : 0));
-      for (const chat of visible) result.push({ ...chat, project, projectPath, order: index, main: true });
+      for (const chat of visible) {
+        seenIds.add(chat.id);
+        result.push({ ...chat, project, projectPath, order: index, main: true });
+      }
+    }
+
+    const storedEntries = Object.values(this.loadStoredChats())
+      .filter(entry => !seenIds.has(entry.id))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    for (const entry of storedEntries) {
+      const log = await this.findLogPath(entry.id).catch(() => undefined);
+      if (!log) continue;
+      const cached = await this.summary(entry.id).catch(() => undefined);
+      let title = cached?.title;
+      let preview = cached?.preview;
+      if (!title) {
+        const hist = await this.history(entry.id).catch(() => undefined);
+        const firstUser = hist?.messages.find(m => m.role === "user")?.text?.trim();
+        title = hist?.title?.trim() || (entry.title !== "Новый чат" ? entry.title : undefined) || firstUser?.slice(0, 120) || entry.title || "Новый чат";
+        preview ??= firstUser?.slice(0, 240);
+      }
+      const ws = workspaceByPath.get(entry.cwd);
+      seenIds.add(entry.id);
+      result.push({
+        id: entry.id,
+        title,
+        preview,
+        cwd: entry.cwd,
+        updatedAt: cached?.updatedAt ?? entry.updatedAt,
+        source: "dsh",
+        agentId: "dsh",
+        model: cached?.model ?? entry.model,
+        project: ws?.project ?? basename(entry.cwd),
+        projectPath: ws?.projectPath ?? entry.cwd,
+        order: ws?.order ?? ordered.length,
+        main: true,
+      });
     }
     return result;
   }
@@ -434,24 +539,6 @@ export class DshChats implements ChatProvider {
     if (hasModelOption(this.latestOptions)) {
       resolved = mergeNativeOptions(resolved, this.latestOptions);
       return applyPreferredModel(resolved, preferredModel);
-    }
-    if (this.opts.probeCwd) {
-      const cwd = this.opts.probeCwd();
-      if (cwd) {
-        try {
-          const probe = await this.hub.request("session/new", { cwd, mcpServers: [] });
-          const sid = asText(asRecord(probe).sessionId);
-          const probed = sessionOptions(probe);
-          if (sid) await this.hub.closeSession?.(sid).catch(() => {});
-          if (hasModelOption(probed)) {
-            this.latestOptions = probed;
-            resolved = mergeNativeOptions(resolved, probed);
-            return applyPreferredModel(resolved, preferredModel);
-          }
-        } catch {
-          // Best-effort probe; fall back to desktop catalog below.
-        }
-      }
     }
     const fallbackModel = await this.buildCatalogFallbackOptions(preferredModel);
     if (fallbackModel) {
@@ -573,7 +660,112 @@ export class DshChats implements ChatProvider {
   private async findChat(sessionId: string): Promise<ChatSummary | undefined> {
     const fromForks = this.forkedChats.get(sessionId);
     if (fromForks) return fromForks;
-    return (await this.list()).find(summary => summary.id === sessionId);
+    const listed = (await this.list()).find(summary => summary.id === sessionId);
+    if (listed) return listed;
+    const stored = this.loadStoredChats()[sessionId];
+    if (stored) {
+      return {
+        id: stored.id,
+        title: stored.title,
+        cwd: stored.cwd,
+        updatedAt: stored.updatedAt,
+        model: stored.model,
+        source: "dsh",
+        agentId: "dsh",
+        project: basename(stored.cwd),
+        projectPath: stored.cwd,
+        main: true,
+      };
+    }
+    const fromCache = await this.summary(sessionId).catch(() => undefined);
+    if (fromCache) return fromCache;
+    const log = await this.findLogPath(sessionId).catch(() => undefined);
+    if (!log) return undefined;
+    const hist = await this.history(sessionId).catch(() => undefined);
+    if (!hist?.cwd) return undefined;
+    return {
+      id: sessionId,
+      title: hist.title || hist.messages.find(m => m.role === "user")?.text.slice(0, 120) || "Чат",
+      cwd: hist.cwd,
+      source: "dsh",
+      agentId: "dsh",
+      project: basename(hist.cwd),
+      projectPath: hist.cwd,
+      main: true,
+    };
+  }
+
+  private async releaseExternalLockHolders(lockPath: string): Promise<void> {
+    const excluded = new Set<number>([process.pid]);
+    const agentPid = this.opts.agentPid?.();
+    if (agentPid && agentPid > 0) excluded.add(agentPid);
+
+    if (process.platform === "darwin") {
+      await execFileAsync("osascript", ["-e", 'tell application "DeepSeek Harness" to quit'], { timeout: 3_000 }).catch(() => undefined);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const lsofOut = await execFileAsync("/usr/sbin/lsof", ["-t", lockPath], { timeout: 2_000 })
+          .then(r => r.stdout)
+          .catch(() => "");
+        const externalPids = lsofOut.split(/\s+/).map(Number)
+          .filter(pid => Number.isInteger(pid) && pid > 1 && !excluded.has(pid));
+        if (externalPids.length === 0) break;
+        if (attempt >= 3) {
+          for (const pid of externalPids) {
+            const cmdCheck = await execFileAsync("ps", ["-p", String(pid), "-o", "ppid=,command="], { timeout: 1_500 })
+              .then(r => r.stdout)
+              .catch(() => "");
+            if (/--profile\s+acp\b/.test(cmdCheck)) continue;
+            try { process.kill(pid, "SIGTERM"); } catch {}
+          }
+        }
+        await delay(350);
+      }
+      return;
+    }
+
+    if (process.platform === "win32") {
+      const filter = "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'DeepSeek Harness.exe' -and $_.CommandLine -notmatch '--profile\\s+acp' } | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }";
+      const out = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", filter], { timeout: 4_000, windowsHide: true })
+        .then(r => r.stdout)
+        .catch(() => "");
+      const targets = out.split(/\r?\n/)
+        .map(line => line.trim().split(/\s+/).map(Number))
+        .filter(([pid, ppid]) => Number.isInteger(pid) && pid > 1 && !excluded.has(pid) && !excluded.has(ppid))
+        .map(([pid]) => pid);
+      for (const pid of targets) {
+        await execFileAsync("taskkill.exe", ["/PID", String(pid)], { timeout: 2_000, windowsHide: true }).catch(() => undefined);
+      }
+      if (targets.length > 0) {
+        await delay(900);
+        for (const pid of targets) {
+          await execFileAsync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { timeout: 2_000, windowsHide: true }).catch(() => undefined);
+        }
+      }
+      return;
+    }
+
+    if (process.platform === "linux") {
+      const procEntries = await readdir("/proc").catch(() => []);
+      for (const name of procEntries) {
+        if (!/^\d+$/.test(name)) continue;
+        const pid = Number(name);
+        if (pid <= 1 || excluded.has(pid)) continue;
+        const fds = await readdir(`/proc/${name}/fd`).catch(() => []);
+        let holdsLock = false;
+        for (const fd of fds) {
+          const target = await readlink(`/proc/${name}/fd/${fd}`).catch(() => "");
+          if (target === lockPath) {
+            holdsLock = true;
+            break;
+          }
+        }
+        if (!holdsLock) continue;
+        const cmdline = await readFile(`/proc/${name}/cmdline`, "utf8").catch(() => "");
+        if (/--profile[\s\0]+acp\b/.test(cmdline)) continue;
+        try { process.kill(pid, "SIGTERM"); } catch {}
+      }
+      await delay(500);
+    }
   }
 
   async open(sessionId: string): Promise<ChatOpenResult> {
@@ -587,7 +779,19 @@ export class DshChats implements ChatProvider {
     this.sessionModes.set(sessionId, mode);
     this.hub.setSessionPermissionMode?.(sessionId, mode);
 
-    try {
+    if (this.hub.isSessionActive(sessionId)) {
+      this.openedSessions.add(sessionId);
+      const cached = await this.ensureModelOptions(this.cachedOptions.get(sessionId) ?? this.latestOptions, chat.model);
+      const activeMode = this.currentPermissionMode(sessionId);
+      return {
+        ...base,
+        ...this.mergeOptions(sessionId, cached),
+        permissionMode: activeMode,
+        autoApprove: activeMode === "full" || undefined,
+      };
+    }
+
+    const attemptResume = async () => {
       const result = await this.hub.resumeSession(sessionId, chat.cwd);
       const rawOpts = sessionOptions(result);
       const opts = await this.ensureModelOptions(rawOpts, chat.model);
@@ -599,9 +803,13 @@ export class DshChats implements ChatProvider {
         ...this.mergeOptions(sessionId, opts),
         permissionMode: activeMode,
         autoApprove: activeMode === "full" || undefined,
-      };
+      } satisfies ChatOpenResult;
+    };
+
+    try {
+      return await attemptResume();
     } catch (error) {
-      const message = error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : String(error);
+      let message = error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : String(error);
       if (this.hub.isSessionActive(sessionId)) {
         this.openedSessions.add(sessionId);
         const cached = await this.ensureModelOptions(this.cachedOptions.get(sessionId) ?? this.latestOptions, chat.model);
@@ -613,18 +821,53 @@ export class DshChats implements ChatProvider {
           autoApprove: activeMode === "full" || undefined,
         };
       }
-      const missingWorkspace = /Workspace directory|workdir|working directory|ENOENT/i.test(message);
+      let missingWorkspace = /Workspace directory|workdir|working directory|ENOENT/i.test(message);
+      if (!missingWorkspace && this.opts.stopWebUi) {
+        await Promise.resolve(this.opts.stopWebUi()).catch(() => undefined);
+        try {
+          return await attemptResume();
+        } catch (retryError) {
+          message = retryError instanceof Error ? retryError.message.replace(/\s+/g, " ").trim() : String(retryError);
+          missingWorkspace = /Workspace directory|workdir|working directory|ENOENT/i.test(message);
+        }
+      }
       const fallbackOpts = await this.ensureModelOptions(this.latestOptions, chat.model);
       return {
         ...base,
         readOnly: true,
+        canTakeover: !missingWorkspace || undefined,
         canFork: !missingWorkspace || undefined,
         ...this.mergeOptions(sessionId, fallbackOpts),
         notice: missingWorkspace
           ? "Рабочая папка этого чата больше не существует — история доступна только для чтения."
-          : "Чат сейчас открыт на компьютере. Можно читать историю, открыть «Полный интерфейс» или нажать «Продолжить в копии».",
+          : "Чат сейчас открыт на компьютере. Нажмите «Продолжить здесь (закрыть на ПК)», чтобы продолжить в этом же чате, или создайте копию.",
       };
     }
+  }
+
+  async takeover(sessionId: string): Promise<ChatOpenResult> {
+    const chat = await this.findChat(sessionId);
+    if (!chat) throw new Error("DSH chat was not found");
+    const { workspaceDir } = await this.findLogPath(sessionId);
+    const lockPath = join(workspaceDir, sessionId, "session.lock");
+    await Promise.resolve(this.opts.stopWebUi?.()).catch(() => undefined);
+    await this.releaseExternalLockHolders(lockPath);
+
+    let last = await this.open(sessionId);
+    for (let attempt = 0; attempt < 5 && last.readOnly; attempt++) {
+      await delay(350);
+      last = await this.open(sessionId);
+    }
+    if (!last.readOnly) {
+      return {
+        ...last,
+        notice: last.notice ?? "Чат перехвачен с компьютера и готов к продолжению.",
+      };
+    }
+    return {
+      ...last,
+      notice: "Не удалось автоматически снять блокировку с компьютера. Закройте этот чат на ПК и нажмите «Проверить снова» или создайте копию.",
+    };
   }
 
   async fork(sessionId: string): Promise<ChatOpenResult> {
@@ -658,7 +901,16 @@ export class DshChats implements ChatProvider {
       const opts = await this.ensureModelOptions(sessionOptions(resumed), chat.model);
       this.cachedOptions.set(forkId, opts);
       this.openedSessions.add(forkId);
-      this.forkedChats.set(forkId, { ...chat, id: forkId, title: forkTitle });
+      const summary: ChatSummary = { ...chat, id: forkId, title: forkTitle, updatedAt: new Date().toISOString() };
+      this.forkedChats.set(forkId, summary);
+      this.saveStoredChat({
+        id: forkId,
+        title: forkTitle,
+        cwd: chat.cwd,
+        model: chat.model,
+        forkedFrom: sessionId,
+        updatedAt: summary.updatedAt!,
+      });
       this.sessionModes.set(forkId, activeMode);
       this.hub.setSessionPermissionMode?.(forkId, activeMode);
       return {
@@ -681,6 +933,16 @@ export class DshChats implements ChatProvider {
     const opts = await this.ensureModelOptions(sessionOptions(created), chat.model);
     this.cachedOptions.set(newSessionId, opts);
     this.openedSessions.add(newSessionId);
+    const summary: ChatSummary = { ...chat, id: newSessionId, title: forkTitle, updatedAt: new Date().toISOString() };
+    this.forkedChats.set(newSessionId, summary);
+    this.saveStoredChat({
+      id: newSessionId,
+      title: forkTitle,
+      cwd: chat.cwd,
+      model: chat.model,
+      forkedFrom: sessionId,
+      updatedAt: summary.updatedAt!,
+    });
     this.sessionModes.set(newSessionId, activeMode);
     this.hub.setSessionPermissionMode?.(newSessionId, activeMode);
     const context = formatForkContext(messages, title ?? chat.title);
@@ -703,6 +965,14 @@ export class DshChats implements ChatProvider {
     const opts = await this.ensureModelOptions({ models: created.models, configOptions: created.configOptions }, model);
     this.cachedOptions.set(created.sessionId, opts);
     this.openedSessions.add(created.sessionId);
+    const now = new Date().toISOString();
+    this.saveStoredChat({
+      id: created.sessionId,
+      title: "Новый чат",
+      cwd,
+      model,
+      updatedAt: now,
+    });
     const activeMode = this.defaultPermissionMode();
     this.sessionModes.set(created.sessionId, activeMode);
     this.hub.setSessionPermissionMode?.(created.sessionId, activeMode);

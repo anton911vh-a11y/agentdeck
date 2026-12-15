@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareSpawn } from "@agentdeck/acp-bridge";
 import { isTemporaryCwd } from "../src/chats/types.ts";
 import { detectPlatform } from "../src/cli.ts";
 import { discoverAntigravity } from "../src/antigravityAgent.ts";
@@ -68,5 +69,16 @@ describe("Windows compatibility", () => {
     expect(detectPlatform("win32", "x64", "10.0.22631")).toBe("win32-x64 · Windows 11");
     expect(detectPlatform("win32", "x64", "10.0.19045")).toBe("win32-x64 · Windows 10");
     expect(detectPlatform("linux", "x64", "6.8.0", undefined, "Ubuntu 24.04.1 LTS")).toBe("linux-x64 · Ubuntu 24.04.1 LTS");
+  });
+
+  it("rejects control characters and neutralizes cmd.exe metacharacters in prepareSpawn", () => {
+    expect(() => prepareSpawn("C:\\bin\\tool.cmd", ["ok\ncalc.exe"], "win32")).toThrow(/Control characters/i);
+    expect(() => prepareSpawn("C:\\bin\\tool.cmd", ["ok\rcalc.exe"], "win32")).toThrow(/Control characters/i);
+    expect(() => prepareSpawn("C:\\bin\\tool.cmd", ["ok\0calc"], "win32")).toThrow(/Control characters/i);
+    const spec = prepareSpawn("C:\\bin\\tool.cmd", ['%PATH% & "evil" | calc'], "win32");
+    expect(spec.windowsVerbatimArguments).toBe(true);
+    const cmdLine = spec.args[3];
+    expect(cmdLine).toContain('"^%"PATH"^%"');
+    expect(cmdLine).toContain('""evil""');
   });
 });

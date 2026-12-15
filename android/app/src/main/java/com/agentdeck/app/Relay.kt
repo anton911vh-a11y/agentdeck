@@ -38,8 +38,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal const val DEFAULT_RELAY = ""
-internal const val APP_VERSION = "0.0.8"
-internal const val APP_VERSION_CODE = 8
+internal const val APP_VERSION = "0.0.9"
+internal const val APP_VERSION_CODE = 9
 internal const val GITHUB_REPO = "anton911vh-a11y/agentdeck"
 private val Context.settingsStore by preferencesDataStore("agentdeck")
 private val sessionKey = stringPreferencesKey("credentials")
@@ -88,11 +88,27 @@ internal class AppContainer(val context: Context) {
     }
 }
 
+internal fun isCleartextAllowedHost(host: String): Boolean {
+    val h = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+    if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.endsWith(".local")) return true
+    val m = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$").matchEntire(h) ?: return false
+    val a = m.groupValues[1].toIntOrNull() ?: return false
+    val b = m.groupValues[2].toIntOrNull() ?: return false
+    return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
+}
+
+internal fun httpOrigin(url: HttpUrl): String =
+    "${url.scheme}://${url.host}" +
+        if ((url.scheme == "https" && url.port == 443) || (url.scheme == "http" && url.port == 80)) "" else ":${url.port}"
+
 internal fun relayOrigin(input: String): String {
     val url = input.trim().toHttpUrlOrNull()
         ?.takeIf { it.username.isEmpty() && it.password.isEmpty() && it.query == null &&
             it.fragment == null && it.encodedPath == "/" }
         ?: throw RelayError("Введите адрес сервера, например https://relay.example.com")
+    if (url.scheme == "http" && !isCleartextAllowedHost(url.host)) {
+        throw RelayError("Для внешних серверов используйте защищённый протокол https://")
+    }
     return url.toString().removeSuffix("/")
 }
 
@@ -149,6 +165,15 @@ internal class Relay(private val context: Context) {
     }
 
     fun pinnedFingerprintFor(origin: String): String? = pinsByOrigin[origin]
+
+    suspend fun webDownloadClientFor(origin: String): OkHttpClient {
+        ensurePinLoaded(origin)
+        return clientFor(origin).newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .callTimeout(3, TimeUnit.MINUTES)
+            .build()
+    }
 
     private suspend fun ensurePinLoaded(origin: String): String? {
         pinsByOrigin[origin]?.let { return it }
@@ -391,13 +416,23 @@ internal class Relay(private val context: Context) {
             })
         }
     }
+    private suspend fun bearerForOrigin(urlOrigin: String): String? {
+        val saved = current.value ?: return null
+        if (saved.origin != urlOrigin) return null
+        return runCatching { active().access }.getOrNull()
+    }
+
     suspend fun fetchRawText(url: String): String = withContext(Dispatchers.IO) {
         val httpUrl = url.toHttpUrlOrNull() ?: throw RelayError("Некорректный URL")
-        val urlOrigin = "${httpUrl.scheme}://${httpUrl.host}" +
-            if ((httpUrl.scheme == "https" && httpUrl.port == 443) || (httpUrl.scheme == "http" && httpUrl.port == 80)) "" else ":${httpUrl.port}"
+        val urlOrigin = httpOrigin(httpUrl)
         ensurePinLoaded(urlOrigin)
-        val client = if (pinsByOrigin.containsKey(urlOrigin)) clientFor(urlOrigin) else publicHttp
-        val req = Request.Builder().url(httpUrl).header("Accept", "application/vnd.github+json, application/json").build()
+        val sameRelay = current.value?.origin == urlOrigin
+        val client = if (sameRelay || pinsByOrigin.containsKey(urlOrigin)) clientFor(urlOrigin) else publicHttp
+        val authToken = if (sameRelay) bearerForOrigin(urlOrigin) else null
+        val req = Request.Builder().url(httpUrl)
+            .header("Accept", "application/vnd.github+json, application/json")
+            .apply { authToken?.let { header("Authorization", "Bearer $it") } }
+            .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw RelayError("HTTP ${resp.code}", resp.code)
             resp.body?.string() ?: throw RelayError("Пустой ответ сервера")
@@ -406,11 +441,14 @@ internal class Relay(private val context: Context) {
 
     suspend fun downloadToFile(url: String, dest: File, onProgress: (Float) -> Unit): Unit = withContext(Dispatchers.IO) {
         val httpUrl = url.toHttpUrlOrNull() ?: throw RelayError("Некорректный URL загрузки")
-        val urlOrigin = "${httpUrl.scheme}://${httpUrl.host}" +
-            if ((httpUrl.scheme == "https" && httpUrl.port == 443) || (httpUrl.scheme == "http" && httpUrl.port == 80)) "" else ":${httpUrl.port}"
+        val urlOrigin = httpOrigin(httpUrl)
         ensurePinLoaded(urlOrigin)
-        val client = if (pinsByOrigin.containsKey(urlOrigin)) clientFor(urlOrigin) else publicHttp
-        val req = Request.Builder().url(httpUrl).build()
+        val sameRelay = current.value?.origin == urlOrigin
+        val client = if (sameRelay || pinsByOrigin.containsKey(urlOrigin)) clientFor(urlOrigin) else publicHttp
+        val authToken = if (sameRelay) bearerForOrigin(urlOrigin) else null
+        val req = Request.Builder().url(httpUrl)
+            .apply { authToken?.let { header("Authorization", "Bearer $it") } }
+            .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw RelayError("Не удалось скачать файл (HTTP ${resp.code})", resp.code)
             val body = resp.body ?: throw RelayError("Пустой файл ответа")

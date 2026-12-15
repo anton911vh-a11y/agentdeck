@@ -1,5 +1,9 @@
 package com.agentdeck.app
 
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.*
 
 internal sealed interface ChatItem {
@@ -60,6 +64,20 @@ internal fun groupChatItems(items: List<ChatItem>, prompting: Boolean): List<Cha
 
 internal data class ConfigOption(val id: String, val name: String, val current: String?, val choices: List<Choice>, val category: String? = null)
 internal data class Choice(val id: String, val label: String, val group: String? = null)
+internal data class QuotaWindow(
+    val label: String,
+    val usedPercent: Int,
+    val windowMinutes: Int? = null,
+    val resetsAt: String? = null,
+)
+internal data class AgentQuota(
+    val exhausted: Boolean = false,
+    val planType: String? = null,
+    val summary: String? = null,
+    val resetsAt: String? = null,
+    val windows: List<QuotaWindow> = emptyList(),
+    val creditsBalance: String? = null,
+)
 internal data class Conversation(
     val items: List<ChatItem> = emptyList(),
     val options: List<ConfigOption> = emptyList(),
@@ -208,8 +226,72 @@ internal fun toolStatus(value: String) = when (value) {
 internal fun stopLabel(value: String) = when (value) {
     "end_turn" -> "Ответ завершён"
     "cancelled" -> "Ответ остановлен"
+    "error" -> "Ошибка выполнения"
     "max_tokens" -> "Достигнут лимит токенов"
     "max_turn_requests" -> "Достигнут лимит запросов"
     "refusal" -> "Агент отказался выполнить запрос"
     else -> value
+}
+
+internal fun parseAgentQuota(raw: JsonElement?): AgentQuota? {
+    val obj = raw as? JsonObject ?: return null
+    val windows = obj["windows"].items().mapNotNull { entry ->
+        val w = entry.obj()
+        val label = w.str("label") ?: return@mapNotNull null
+        val usedPercent = w.num("usedPercent")?.toInt()?.coerceIn(0, 100) ?: return@mapNotNull null
+        QuotaWindow(
+            label = label,
+            usedPercent = usedPercent,
+            windowMinutes = w.num("windowMinutes")?.toInt(),
+            resetsAt = w.str("resetsAt"),
+        )
+    }
+    val exhausted = obj.flag("exhausted")
+    val summary = obj.str("summary")
+    if (windows.isEmpty() && summary == null && !exhausted) return null
+    return AgentQuota(
+        exhausted = exhausted,
+        planType = obj.str("planType"),
+        summary = summary,
+        resetsAt = obj.str("resetsAt"),
+        windows = windows,
+        creditsBalance = obj.str("creditsBalance"),
+    )
+}
+
+internal fun formatQuotaReset(
+    iso: String?,
+    now: Instant = Instant.now(),
+    zone: ZoneId = ZoneId.systemDefault(),
+): String? {
+    val target = iso?.takeIf(String::isNotBlank)?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+    val localTarget = target.atZone(zone)
+    val localNow = now.atZone(zone)
+    val hhmm = localTarget.format(DateTimeFormatter.ofPattern("HH:mm"))
+    val targetDate = localTarget.toLocalDate()
+    val nowDate = localNow.toLocalDate()
+    val clockPart = when {
+        targetDate == nowDate -> "в $hhmm"
+        targetDate == nowDate.plusDays(1) -> "завтра в $hhmm"
+        else -> {
+            val months = listOf("янв.", "фев.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сен.", "окт.", "ноя.", "дек.")
+            "${localTarget.dayOfMonth} ${months[localTarget.monthValue - 1]} в $hhmm"
+        }
+    }
+    if (!target.isAfter(now)) return clockPart
+    val mins = ((Duration.between(now, target).seconds + 59) / 60).coerceAtLeast(1)
+    val relPart = when {
+        mins < 60 -> "через $mins мин"
+        mins < 24 * 60 -> {
+            val h = mins / 60
+            val m = mins % 60
+            if (m > 0) "через $h ч $m мин" else "через $h ч"
+        }
+        else -> {
+            val d = mins / 1440
+            val h = (mins % 1440) / 60
+            if (h > 0) "через $d дн. $h ч" else "через $d дн."
+        }
+    }
+    return "$clockPart ($relPart)"
 }

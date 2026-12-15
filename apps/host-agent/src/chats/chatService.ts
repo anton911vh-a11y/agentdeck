@@ -22,6 +22,9 @@ async function chatRequest(provider: ChatProvider | undefined, request: JsonRpcR
     case "x/chats/fork":
       if (!provider.fork) throw new ChatMethodError(-32601, "Fork is not supported for this agent");
       return provider.fork(string(params.chatId, "chatId"));
+    case "x/chats/takeover":
+      if (!provider.takeover) throw new ChatMethodError(-32601, "Takeover is not supported for this agent");
+      return provider.takeover(string(params.chatId, "chatId"));
     case "x/chats/options":
       return (await provider.options?.()) ?? {};
     case "x/chats/subagents": {
@@ -96,8 +99,11 @@ async function backendRequest(backend: CustomChatBackend, request: JsonRpcReques
     case "session/cancel":
       await backend.cancel(string(record(request.params).sessionId, "sessionId"));
       return {};
-    case "session/close":
+    case "session/close": {
+      const sid = optionalString(record(request.params ?? {}).sessionId, "sessionId");
+      if (sid) await backend.closeSession?.(sid);
       return {};
+    }
     default:
       throw new ChatMethodError(-32601, "Unsupported chat method: " + request.method);
   }
@@ -174,6 +180,9 @@ export async function receiveChatFrame(
       send(JSON.stringify(jsonRpcResult(id, result)));
     } else if (method === "session/cancel" && backend) {
       await backend.cancel(string(record(message.params).sessionId, "sessionId"));
+    } else if (method === "session/close" && backend) {
+      const sid = optionalString(record(message.params ?? {}).sessionId, "sessionId");
+      if (sid) await backend.closeSession?.(sid);
     }
   } catch (error) {
     if (id !== undefined) {

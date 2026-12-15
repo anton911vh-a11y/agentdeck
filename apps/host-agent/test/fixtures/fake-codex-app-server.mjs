@@ -18,6 +18,7 @@ const thread = {
   ] }],
 };
 let initialized = false;
+let quotaExhausted = false;
 let nextTurn = 0;
 const turns = new Map();
 const decisions = new Map();
@@ -41,8 +42,40 @@ for await (const line of lines) {
       reply(id, params.cursor ? { data: [{ ...thread, id: "older", updatedAt: 1 }] } : { data: [thread], nextCursor: "page2" });
       break;
     case "thread/read":
-      if (params.threadId !== thread.id || params.includeTurns !== true) process.exit(5);
+      if (typeof params.includeTurns !== "boolean") process.exit(5);
+      if (params.threadId === "older") {
+        reply(id, {
+          thread: {
+            ...thread,
+            id: "older",
+            turns: [{
+              id: "t-err",
+              status: "failed",
+              completedAt: 1796547500,
+              items: [{ type: "userMessage", id: "u-err", content: [{ type: "text", text: "как дела" }] }],
+              error: { message: "You've hit your usage limit. Try again at 15:23.", codexErrorInfo: "usageLimitExceeded" },
+            }],
+          },
+        });
+        break;
+      }
+      if (params.threadId !== thread.id) process.exit(5);
       reply(id, { thread });
+      break;
+    case "thread/unsubscribe":
+      reply(id, { status: "unsubscribed" });
+      break;
+    case "account/rateLimits/read":
+      reply(id, {
+        ordinaryUsageAllowed: !quotaExhausted,
+        rateLimits: {
+          limitId: "codex",
+          primary: { usedPercent: quotaExhausted ? 100 : 42, windowDurationMins: 300, resetsAt: 1797337427 },
+          secondary: { usedPercent: 63, windowDurationMins: 10080, resetsAt: 1797676450 },
+          planType: "plus",
+          rateLimitReachedType: quotaExhausted ? "rate_limit_reached" : null,
+        },
+      });
       break;
     case "model/list":
       reply(id, {
@@ -86,6 +119,19 @@ for await (const line of lines) {
       notify("turn/started", { threadId, turn: { id: turnId } });
       if (firstText === "crash") process.exit(8);
       if (firstText === "wait") {
+        reply(id, { turn: { id: turnId } });
+        break;
+      }
+      if (firstText === "quota-fail") {
+        quotaExhausted = true;
+        notify("turn/completed", {
+          threadId,
+          turn: {
+            id: turnId,
+            status: "failed",
+            error: { message: "You’ve hit your usage limit.", codex_error_info: "usage_limit_exceeded" },
+          },
+        });
         reply(id, { turn: { id: turnId } });
         break;
       }

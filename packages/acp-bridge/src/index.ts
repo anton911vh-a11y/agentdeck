@@ -5,6 +5,7 @@
  * used by apps/host-agent; keep it stable (additive changes only).
  */
 import { randomUUID } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import type { JsonRpcMessage, JsonRpcRequest, JsonRpcResponse, PermissionMode, TranscriptEntry } from "@agentdeck/protocol";
 import { AcpConnection, killWinProcessTree, prepareSpawn } from "./connection.js";
@@ -163,26 +164,71 @@ function normalizeForCompare(pathValue: string, isWin: boolean): string {
   return isWin ? mod.normalize(stripped).toLowerCase() : mod.normalize(stripped);
 }
 
+const SENSITIVE_PATH_SEGMENTS = new Set([
+  ".ssh", ".gnupg", ".aws", ".agentdeck", ".dsh", ".kube", ".claude", ".codex", ".docker",
+]);
+
+function hasSensitiveSegment(resolvedPath: string): boolean {
+  const segments = resolvedPath.split(/[\\/]+/).filter(Boolean).map(s => s.toLowerCase());
+  if (segments.some(s => SENSITIVE_PATH_SEGMENTS.has(s))) return true;
+  return /[\\/]\.git[\\/](?:hooks|config)(?:[\\/]|$)/i.test(resolvedPath);
+}
+
+function realpathWithAncestor(target: string, mod: typeof posix | typeof win32): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    const suffix: string[] = [];
+    let cursor = target;
+    while (true) {
+      const parent = mod.dirname(cursor);
+      if (parent === cursor) return target;
+      suffix.unshift(mod.basename(cursor));
+      cursor = parent;
+      if (existsSync(cursor)) {
+        try {
+          return mod.join(realpathSync(cursor), ...suffix);
+        } catch {
+          return target;
+        }
+      }
+    }
+  }
+}
+
 export function isWithinCwd(candidatePath: string, sessionCwd: string): boolean {
   const win = isWindowsPath(sessionCwd) || isWindowsPath(candidatePath);
   const mod = win ? win32 : posix;
   const resolved = mod.isAbsolute(candidatePath) ? mod.resolve(candidatePath) : mod.resolve(sessionCwd, candidatePath);
   const root = mod.resolve(sessionCwd);
+  if (hasSensitiveSegment(resolved)) return false;
   const normCandidate = normalizeForCompare(resolved, win);
   const normRoot = normalizeForCompare(root, win);
-  if (normCandidate === normRoot) return true;
-  const prefix = normRoot.endsWith(mod.sep) ? normRoot : normRoot + mod.sep;
-  return normCandidate.startsWith(prefix);
+  const rootPrefix = normRoot.endsWith(mod.sep) ? normRoot : normRoot + mod.sep;
+  if (normCandidate !== normRoot && !normCandidate.startsWith(rootPrefix)) return false;
+
+  if (win === (process.platform === "win32")) {
+    const realRoot = realpathWithAncestor(root, mod);
+    const realCandidate = realpathWithAncestor(resolved, mod);
+    if (hasSensitiveSegment(realCandidate)) return false;
+    const normRealRoot = normalizeForCompare(realRoot, win);
+    const normRealCandidate = normalizeForCompare(realCandidate, win);
+    const realPrefix = normRealRoot.endsWith(mod.sep) ? normRealRoot : normRealRoot + mod.sep;
+    if (normRealCandidate !== normRealRoot && !normRealCandidate.startsWith(realPrefix)) return false;
+  }
+  return true;
 }
 
 const DANGEROUS_COMMAND_PATTERNS = [
   /\b(sudo|su|mkfs|fdisk|diskutil|shutdown|reboot|halt|launchctl|systemctl|sc\.exe|reg\.exe|format)\b/i,
   /\brm\s+-[a-z]*r[a-z]*f\b[^\n]*(\s\/(\s|$)|\s~|\s\.\.)/i,
   /\bgit\s+(push\b.*--force|push\s+-f|reset\s+--hard|clean\s+-[a-z]*f[a-z]*d)/i,
-  /\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b/i,
+  /\b(curl|wget|nc|ncat|netcat|socat|telnet|ftp|sftp|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|certutil|bitsadmin)\b/i,
   /\b(ssh|scp|rsync)\b/i,
   /\bchmod\s+-R\b/i,
   /\bdd\s+if=/i,
+  /\$\(|`/,
+  /(?:^|[\s"'=])(?:~(?:[/\\]|$)|\$HOME\b|\$\{HOME\}|%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%)/i,
 ];
 
 function extractCommandPaths(cmd: string): string[] {
@@ -209,7 +255,7 @@ export function isDangerousCommand(cmd: string, sessionCwd?: string): { dangerou
         break;
       }
     }
-    if (/(?:^|\s)\.\.(?:\/|\\|\s|$)/.test(cmd)) {
+    if (/(?:^|[\s"'=/\\])\.\.(?:[/\\\s"']|$)/.test(cmd)) {
       // Relative parent directory traversal in commands is treated conservatively.
       outsideProject = true;
     }
@@ -328,6 +374,14 @@ export class AcpHub {
 
   get state(): HubState {
     return this.currentState;
+  }
+
+  get agentPid(): number | undefined {
+    return this.connection?.pid;
+  }
+
+  hasActiveWork(): boolean {
+    return Boolean(this.connection?.hasPendingRequests) || this.permissions.size > 0 || this.loads.size > 0;
   }
 
   /** Spawn the agent and perform ACP initialization once per process. */

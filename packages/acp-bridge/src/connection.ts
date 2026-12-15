@@ -15,7 +15,10 @@ export interface SpawnSpec {
 function quoteWinCmdArg(value: string): string {
   if (value.length === 0) return '""';
   if (!/[\s"&|<>^()%]/.test(value)) return value;
-  return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1") + '"';
+  return '"' + value
+    .replace(/(\\*)"/g, '$1$1""')
+    .replace(/(\\+)$/, "$1$1")
+    .replace(/%/g, '"^%"') + '"';
 }
 
 function resolveWinNpmShim(command: string): string | undefined {
@@ -38,6 +41,11 @@ export function prepareSpawn(
   platform: NodeJS.Platform = process.platform,
   nodeExec: string = process.execPath,
 ): SpawnSpec {
+  for (const part of [command, ...args]) {
+    if (/[\0\r\n]/.test(part)) {
+      throw new Error("Control characters are not allowed in spawn arguments");
+    }
+  }
   if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(command)) {
     return { command, args };
   }
@@ -158,6 +166,14 @@ export class AcpConnection {
   }
 
   private readonly fail: (error: AcpProcessError) => void;
+
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
+  get hasPendingRequests(): boolean {
+    return this.pending.size > 0;
+  }
 
   assertActive(): void {
     if (this.failure) throw this.failure;

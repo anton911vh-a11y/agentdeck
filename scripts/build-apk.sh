@@ -4,9 +4,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Stage bundled Relay payload inside Android assets so users can deploy new VPS hosts directly from the app.
 DEPLOY_ASSETS="$ROOT_DIR/android/app/src/main/assets/deploy"
-if [[ ! -f "$ROOT_DIR/packages/relay/dist/relay.mjs" ]]; then
-  npm --prefix "$ROOT_DIR" --workspace=@agentdeck/relay run build
-fi
+npm --prefix "$ROOT_DIR" --workspace=@agentdeck/relay run build
 mkdir -p "$DEPLOY_ASSETS"
 rm -f "$DEPLOY_ASSETS/relay-ws.tar.gz"
 cp "$ROOT_DIR/packages/relay/dist/relay.mjs" "$DEPLOY_ASSETS/relay.mjs"

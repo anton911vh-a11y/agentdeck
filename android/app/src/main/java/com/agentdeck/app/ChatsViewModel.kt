@@ -13,6 +13,7 @@ internal data class ChatRoom(
     val sessionId: String? = null,
     val truncated: Boolean = false,
     val readOnly: Boolean = false,
+    val canTakeover: Boolean = false,
     val canFork: Boolean = false,
     val autoApprove: Boolean = false,
     val permissionMode: String? = null,
@@ -45,6 +46,7 @@ internal data class ChatsState(
     val knownModels: List<Choice> = emptyList(),
     val defaultOptions: List<ConfigOption> = emptyList(),
     val subagentSettings: SubagentSettings? = null,
+    val quota: AgentQuota? = null,
     val gitSummary: GitSummary? = null,
     val gitBusy: Boolean = false,
     val gitError: String? = null,
@@ -79,6 +81,7 @@ internal class ChatsViewModel(
     private var pendingNav: NotificationTarget? = null
     private val knownModels = mutableMapOf<ChatAgentKey, List<Choice>>()
     private val cachedOptions = mutableMapOf<ChatAgentKey, List<ConfigOption>>()
+    private val cachedQuotas = mutableMapOf<ChatAgentKey, AgentQuota>()
 
     private class Link(val peer: AcpPeer, val scope: CoroutineScope) {
         var action: Job? = null
@@ -148,6 +151,7 @@ internal class ChatsViewModel(
                 directoryReady = it.directoryReady,
                 knownModels = knownModels[key].orEmpty(),
                 defaultOptions = cachedOptions[key].orEmpty(),
+                quota = cachedQuotas[key],
             )
         }
         target.value = key
@@ -302,6 +306,7 @@ internal class ChatsViewModel(
         if (key != null) {
             if (models.isNotEmpty()) knownModels[key] = models
             if (snap.options.isNotEmpty()) cachedOptions[key] = snap.options
+            if (snap.quota != null) cachedQuotas[key] = snap.quota
         }
         mutable.update {
             val merged = mergeConfigOptions(it.conversation.options, snap.options.ifEmpty { it.defaultOptions })
@@ -310,6 +315,7 @@ internal class ChatsViewModel(
                 knownModels = models.ifEmpty { it.knownModels },
                 defaultOptions = snap.options.ifEmpty { it.defaultOptions },
                 subagentSettings = snap.subagentSettings ?: it.subagentSettings,
+                quota = snap.quota ?: it.quota,
                 room = it.room?.copy(
                     permissionMode = detectedMode,
                     autoApprove = detectedMode == "full" || it.room.autoApprove,
@@ -354,6 +360,16 @@ internal class ChatsViewModel(
         }
     }
 
+    fun takeoverCurrentChat() {
+        val active = readyLink() ?: return
+        val room = mutable.value.room ?: return
+        act(active) {
+            repository.takeover(active.peer, room.chatId) { snapshot ->
+                applySnapshot(active, room.copy(chatId = snapshot.sessionId), snapshot)
+            }
+        }
+    }
+
     fun create(agent: ChatAgentKey, cwd: String, model: String?) {
         if (agent != target.value || cwd.isBlank()) return
         val active = readyLink() ?: return
@@ -376,17 +392,20 @@ internal class ChatsViewModel(
             val choices = snapshot.conversation.options.firstOrNull { it.isModel }?.choices.orEmpty()
             if (choices.isNotEmpty()) it.selected?.let { key -> knownModels[key] = choices }
             if (snapshot.conversation.options.isNotEmpty()) it.selected?.let { key -> cachedOptions[key] = snapshot.conversation.options }
+            if (snapshot.quota != null) it.selected?.let { key -> cachedQuotas[key] = snapshot.quota }
             val mergedOpts = mergeConfigOptions(snapshot.conversation.options, cachedOptions[it.selected].orEmpty())
             val detectedMode = permissionModeFrom(mergedOpts, snapshot.permissionMode, snapshot.autoApprove)
             it.copy(
                 knownModels = knownModels[it.selected].orEmpty(),
                 defaultOptions = cachedOptions[it.selected].orEmpty(),
+                quota = snapshot.quota ?: it.quota,
                 room = room.copy(
                     sessionId = snapshot.sessionId,
                     title = snapshot.title?.takeIf(String::isNotBlank) ?: room.title,
                     cwd = snapshot.cwd,
                     truncated = snapshot.truncated,
                     readOnly = snapshot.readOnly,
+                    canTakeover = snapshot.canTakeover,
                     canFork = snapshot.canFork,
                     autoApprove = snapshot.autoApprove || detectedMode == "full",
                     permissionMode = detectedMode,
@@ -398,10 +417,15 @@ internal class ChatsViewModel(
     }
 
     fun backToList() {
-        if (mutable.value.room == null) return
+        val currentRoom = mutable.value.room ?: return
         val active = link
+        val sid = currentRoom.sessionId
+        val wasPrompting = mutable.value.prompting
         active?.action?.cancel()
         active?.prompt?.cancel()
+        if (sid != null && active != null && mutable.value.online && !wasPrompting) {
+            send(active, rpcCall("session/close", fields("sessionId" to sid)))
+        }
         DeckKeepAliveService.setRunning(container.context, false)
         mutable.update {
             it.copy(
@@ -436,8 +460,24 @@ internal class ChatsViewModel(
                 repository.prompt(active.peer, id, text, attachments) { result ->
                     if (link === active && mutable.value.room?.sessionId == id) {
                         val sel = mutable.value.selected
-                        mutable.update { it.copy(conversation = it.conversation.completed(result)) }
-                        container.notifications.post("Ответ агента готов", room.title, sel?.hostId, sel?.agentId, id)
+                        val stop = result.str("stopReason")
+                        val errDetail = result.str("error")
+                        val nextQuota = parseAgentQuota(result["quota"])
+                        if (nextQuota != null && sel != null) cachedQuotas[sel] = nextQuota
+                        mutable.update {
+                            it.copy(
+                                conversation = it.conversation.completed(result),
+                                quota = nextQuota ?: it.quota,
+                                error = if (stop == "error") (errDetail ?: it.error) else it.error,
+                            )
+                        }
+                        if (stop == "error") {
+                            val isLimit = nextQuota?.exhausted == true || errDetail?.contains("лимит", ignoreCase = true) == true
+                            val notifTitle = if (isLimit) "Лимит агента исчерпан" else "Ошибка агента"
+                            container.notifications.post(notifTitle, errDetail ?: room.title, sel?.hostId, sel?.agentId, id)
+                        } else {
+                            container.notifications.post("Ответ агента готов", room.title, sel?.hostId, sel?.agentId, id)
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -447,6 +487,7 @@ internal class ChatsViewModel(
                 if (link === active && mutable.value.room?.sessionId == id) {
                     mutable.update { it.copy(prompting = false, stopping = false) }
                     DeckKeepAliveService.setRunning(container.context, false)
+                    if (mutable.value.online) active.scope.launch { loadOptionsSilently(active) }
                 }
             }
         }
@@ -578,8 +619,14 @@ internal class ChatsViewModel(
         val id = call.params.str("sessionId")
         when (call.method) {
             "session/update" -> if (id != null && id == current.room?.sessionId) {
-                val kind = call.params["update"].obj().str("sessionUpdate")
-                if (kind != "user_message_chunk" || !current.prompting) {
+                val upd = call.params["update"].obj()
+                val kind = upd.str("sessionUpdate")
+                if (kind == "quota_update") {
+                    parseAgentQuota(upd["quota"])?.let { q ->
+                        current.selected?.let { key -> cachedQuotas[key] = q }
+                        mutable.update { it.copy(quota = q) }
+                    }
+                } else if (kind != "user_message_chunk" || !current.prompting) {
                     mutable.update { state ->
                         val nextConv = state.conversation.update(call.params)
                         val mode = permissionModeFrom(nextConv.options, state.room?.permissionMode, state.room?.autoApprove == true)

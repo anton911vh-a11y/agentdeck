@@ -326,7 +326,7 @@ private fun SheetChoice(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ChatRoomScreen(
     state: ChatsState, room: ChatRoom, vm: ChatsViewModel, openDrawer: () -> Unit, openWeb: (ChatAgentKey) -> Unit,
@@ -406,7 +406,7 @@ private fun ChatRoomScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(modelLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.widthIn(max = 175.dp))
+                                    style = MaterialTheme.typography.labelLarge, modifier = Modifier.widthIn(max = 148.dp))
                                 Icon(Icons.Default.KeyboardArrowDown, "Модель и параметры", Modifier.size(16.dp))
                             }
                         }
@@ -415,6 +415,32 @@ private fun ChatRoomScreen(
                         IconButton(onClick = vm::backToList) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к чатам") }
                     },
                     actions = {
+                        state.quota?.takeIf { it.windows.isNotEmpty() }?.let { quota ->
+                            val mainWin = quota.windows.maxByOrNull { it.usedPercent } ?: quota.windows.first()
+                            val isExhausted = quota.exhausted || mainWin.usedPercent >= 100
+                            val isHigh = mainWin.usedPercent >= 80
+                            Surface(
+                                onClick = { optionsSheet = true },
+                                shape = CircleShape,
+                                color = when {
+                                    isExhausted -> Color(0xFF3B1D1D)
+                                    isHigh -> Color(0xFF362916)
+                                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            ) {
+                                Text(
+                                    if (isExhausted) "Лимит 0%" else "${mainWin.label} ${mainWin.usedPercent}%",
+                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        isExhausted -> Color(0xFFFCA5A5)
+                                        isHigh -> Color(0xFFFCD34D)
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         if (permBadge != null) {
                             val isPermissive = currentPermMode == "full" || currentPermMode == "project"
                             Surface(
@@ -461,7 +487,39 @@ private fun ChatRoomScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErrorText(state.error)
+            val activeQuota = state.quota
+            if (activeQuota?.exhausted == true) {
+                Surface(color = Color(0xFF2B1B19), shape = DeckCardShape, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Лимит использования исчерпан",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color(0xFFFCA5A5),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            formatQuotaReset(activeQuota.resetsAt)?.let { "Доступ восстановится $it" }
+                                ?: activeQuota.summary
+                                ?: "Дождитесь обновления лимита или выберите другую модель.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (activeQuota.windows.isNotEmpty()) {
+                            SecondaryText(activeQuota.windows.joinToString(" · ") { "${it.label}: ${it.usedPercent}%" })
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalButton(onClick = { optionsSheet = true }) { Text("Сменить модель / лимиты") }
+                            if (state.online && !state.busy) {
+                                TextButton(onClick = vm::refresh) { Text("Обновить") }
+                            }
+                        }
+                    }
+                }
+            }
+            val hideDuplicateLimitError = activeQuota?.exhausted == true && state.error?.contains("лимит", ignoreCase = true) == true
+            if (!hideDuplicateLimitError) {
+                ErrorText(state.error)
+            }
             if (state.approvals.isNotEmpty()) {
                 PendingApprovalBanner(
                     approvals = state.approvals,
@@ -471,9 +529,12 @@ private fun ChatRoomScreen(
                 )
             }
             if (room.readOnly) Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = DeckCardShape) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ListNotice("Только чтение", room.notice ?: "Отправка сообщений для этого чата недоступна.")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (room.canTakeover && state.online && !state.busy) {
+                            Button(onClick = vm::takeoverCurrentChat) { Text("Продолжить здесь (закрыть на ПК)") }
+                        }
                         if (room.canFork && state.online && !state.busy) {
                             FilledTonalButton(onClick = vm::forkCurrentChat) { Text("Продолжить в копии") }
                         }
@@ -659,6 +720,60 @@ private fun ModelAndOptionsSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text("Параметры сессии", style = MaterialTheme.typography.headlineSmall)
+
+            state.quota?.takeIf { it.windows.isNotEmpty() }?.let { quota ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Лимиты использования", style = MaterialTheme.typography.titleMedium)
+                    quota.planType?.takeIf(String::isNotBlank)?.let { plan ->
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                            Text(
+                                plan.uppercase(),
+                                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        quota.windows.forEach { w ->
+                            val remaining = (100 - w.usedPercent).coerceAtLeast(0)
+                            val barColor = when {
+                                w.usedPercent >= 100 -> Color(0xFFF87171)
+                                w.usedPercent >= 80 -> Color(0xFFFBBF24)
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(w.label, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "${w.usedPercent}% · осталось $remaining%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (w.usedPercent >= 100) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (w.usedPercent / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = barColor,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                )
+                                formatQuotaReset(w.resetsAt)?.let { reset ->
+                                    SecondaryText("Обновится $reset")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Text("Режим разрешений", style = MaterialTheme.typography.titleMedium)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

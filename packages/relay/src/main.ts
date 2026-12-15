@@ -12,13 +12,17 @@ const downloadDir = process.env.DOWNLOAD_DIR
   ? resolve(process.env.DOWNLOAD_DIR)
   : (apkPath ? dirname(apkPath) : (existsSync(defaultDownloadDir) ? defaultDownloadDir : undefined));
 
+const rawReg = process.env.ALLOW_REGISTRATION?.trim().toLowerCase();
+const allowRegistration: boolean | "first-user" =
+  rawReg === "true" ? true : rawReg === "false" ? false : "first-user";
+
 const relay = await createRelayServer({
   port,
   host: process.env.HOST,
   dataDir,
   publicUrl: process.env.PUBLIC_URL,
   secret: process.env.RELAY_SECRET,
-  allowRegistration: process.env.ALLOW_REGISTRATION !== "false",
+  allowRegistration,
   apkPath,
   downloadDir,
   allowPublicApk: process.env.ALLOW_PUBLIC_APK === "true",
