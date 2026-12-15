@@ -1,17 +1,24 @@
 package com.agentdeck.app
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
@@ -21,12 +28,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 @Composable
 internal fun AcpScreen(vm: AcpViewModel, agent: Agent?, agentId: String, back: () -> Unit) {
@@ -255,12 +267,123 @@ internal fun Picker(choices: List<Choice>, selected: String?, label: String, ena
     }
 }
 
+private val imageBitmapCache = LruCache<String, ImageBitmap>(36)
+
+internal fun decodeBase64Image(cacheKey: String, base64: String, maxDimPx: Int): ImageBitmap? {
+    val fullKey = "$cacheKey@$maxDimPx"
+    imageBitmapCache.get(fullKey)?.let { return it }
+    return runCatching {
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxDim / sample > maxDimPx) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        if (bmp != null) imageBitmapCache.put(fullKey, bmp)
+        bmp
+    }.getOrNull()
+}
+
+@Composable
+internal fun FullscreenImageDialog(image: ChatImage, onDismiss: () -> Unit) {
+    val bitmap = remember(image.id, image.base64Data) {
+        decodeBase64Image("full:${image.id}", image.base64Data, 1920)
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier.fillMaxSize().background(Color(0xEE08090C)).clickable(onClick = onDismiss),
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = image.name ?: "Изображение",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(16.dp).align(Alignment.Center),
+                )
+            } else {
+                Text("Не удалось отобразить изображение", Modifier.align(Alignment.Center), color = Color.White)
+            }
+            Row(
+                Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    image.name ?: "Изображение",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                FilledTonalIconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, "Закрыть")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChatImageGallery(images: List<ChatImage>, onClick: (ChatImage) -> Unit) {
+    if (images.isEmpty()) return
+    if (images.size == 1) {
+        val img = images.first()
+        val bitmap = remember(img.id, img.base64Data) { decodeBase64Image("chat:${img.id}", img.base64Data, 720) }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = img.name ?: "Изображение",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 240.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onClick(img) },
+            )
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            images.forEach { img ->
+                val bitmap = remember(img.id, img.base64Data) { decodeBase64Image("chat:${img.id}", img.base64Data, 420) }
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = img.name ?: "Изображение",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(112.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onClick(img) },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ChatRow(item: ChatItem, plainAssistant: Boolean = false) {
+    var previewImage by remember { mutableStateOf<ChatImage?>(null) }
+    previewImage?.let { img -> FullscreenImageDialog(img) { previewImage = null } }
+
     if (plainAssistant && item is ChatItem.Text && item.role == "assistant") {
         val context = LocalContext.current
-        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            MarkdownMessage(item.text, Modifier.fillMaxWidth())
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (item.images.isNotEmpty()) {
+                ChatImageGallery(item.images) { previewImage = it }
+            }
+            if (item.text.isNotBlank()) {
+                MarkdownMessage(item.text, Modifier.fillMaxWidth())
+            }
             if (item.text.length > 24) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(
@@ -279,7 +402,7 @@ internal fun ChatRow(item: ChatItem, plainAssistant: Boolean = false) {
             var expanded by rememberSaveable { mutableStateOf(false) }
             Card(Modifier.fillMaxWidth(), shape = DeckCardShape, colors = CardDefaults.cardColors(containerColor =
                 if (item.role == "user") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(12.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val title = when (item.role) {
                         "user" -> "Вы"
                         "thinking" -> "Рассуждение"
@@ -289,8 +412,15 @@ internal fun ChatRow(item: ChatItem, plainAssistant: Boolean = false) {
                     }
                     if (thinking) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Свернуть рассуждение" else title) }
                     else Text(title, style = MaterialTheme.typography.labelLarge)
-                    if (!thinking || expanded) SelectionContainer {
-                        Text(remember(item.text) { chatText(item.text) }, style = MaterialTheme.typography.bodyLarge)
+                    if (!thinking || expanded) {
+                        if (item.images.isNotEmpty()) {
+                            ChatImageGallery(item.images) { previewImage = it }
+                        }
+                        if (item.text.isNotBlank()) {
+                            SelectionContainer {
+                                Text(remember(item.text) { chatText(item.text) }, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
                     }
                 }
             }

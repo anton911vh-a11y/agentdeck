@@ -146,6 +146,13 @@ export interface ChatToolCall {
   output?: string;
 }
 
+export interface ChatImageAttachment {
+  /** Base64-encoded image bytes (without data: prefix). */
+  data: string;
+  mimeType: string;
+  name?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system" | "tool";
@@ -154,6 +161,7 @@ export interface ChatMessage {
   /** Reasoning / thinking text, rendered collapsed. */
   thinking?: string;
   tools?: ChatToolCall[];
+  images?: ChatImageAttachment[];
   at?: IsoDate;
 }
 

@@ -108,6 +108,12 @@ it("groups Antigravity chunks, ignores bookkeeping, and merges tool updates by c
     { role: "assistant", tools: [{ id: "c", name: "read", title: "Read a file", status: "completed", input: '{"path":"x"}', output: "contents" }] },
     { role: "assistant", text: "last" },
   ]);
+  expect(antigravityMessages([
+    { sessionId: "agy", update: { sessionUpdate: "user_message_chunk", content: { type: "image", data: "AQID", mimeType: "image/png" } } },
+    { sessionId: "agy", update: { sessionUpdate: "user_message_chunk", content: text("Check photo") } },
+  ])).toMatchObject([
+    { role: "user", text: "Check photo", images: [{ data: "AQID", mimeType: "image/png" }] },
+  ]);
   const hub = {
     request: vi.fn(async () => ({ sessions: [{ sessionId: "agy", cwd: home, title: "Chat", updatedAt: "2026-01-01" }] })),
     loadSession: vi.fn(async () => ({ result: { configOptions: [], models: { currentModelId: "gemini" } }, updates })),

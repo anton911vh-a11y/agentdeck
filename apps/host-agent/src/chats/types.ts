@@ -1,8 +1,8 @@
 import { tmpdir } from "node:os";
 import type { AcpSessionUpdate } from "@agentdeck/protocol";
 import type {
-  AgentQuotaInfo, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary, PermissionMode,
-  SubagentSettings,
+  AgentQuotaInfo, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary,
+  PermissionMode, SubagentSettings,
 } from "@agentdeck/protocol";
 
 export const PERMISSION_MODE_OPTIONS = [
@@ -77,11 +77,39 @@ export function newestFirst(chats: ChatSummary[]): ChatSummary[] {
   return chats.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") || a.id.localeCompare(b.id));
 }
 
+const MAX_HISTORY_IMAGES = 8;
+const MAX_HISTORY_IMAGE_CHARS = 900_000;
+const MAX_HISTORY_IMAGES_TOTAL_CHARS = 2_500_000;
+
 export function recentHistory(messages: ChatMessage[]): Pick<ChatOpenResult, "messages" | "truncated"> {
   // Drop empty placeholders (e.g. assistant rows created only to anchor a tool call).
   const visible = messages.filter(message =>
-    message.text.length > 0 || Boolean(message.thinking?.length) || Boolean(message.tools?.length));
-  return { messages: visible.slice(-300), truncated: visible.length > 300 };
+    message.text.length > 0 || Boolean(message.thinking?.length) || Boolean(message.tools?.length) || Boolean(message.images?.length));
+  const slice = visible.slice(-300).map(message => (message.images?.length ? { ...message, images: [...message.images] } : message));
+  let keptCount = 0;
+  let keptChars = 0;
+  for (let i = slice.length - 1; i >= 0; i--) {
+    const imgs = slice[i].images;
+    if (!imgs?.length) continue;
+    const kept: ChatImageAttachment[] = [];
+    for (let j = imgs.length - 1; j >= 0; j--) {
+      const img = imgs[j];
+      if (!img?.data || img.data.length > MAX_HISTORY_IMAGE_CHARS) continue;
+      if (keptCount >= MAX_HISTORY_IMAGES || keptChars + img.data.length > MAX_HISTORY_IMAGES_TOTAL_CHARS) continue;
+      kept.unshift(img);
+      keptCount++;
+      keptChars += img.data.length;
+    }
+    if (kept.length > 0) {
+      slice[i].images = kept;
+    } else {
+      delete slice[i].images;
+      if (!slice[i].text.length && !slice[i].thinking?.length && !slice[i].tools?.length) {
+        slice[i].text = "[Изображение]";
+      }
+    }
+  }
+  return { messages: slice, truncated: visible.length > 300 };
 }
 
 export function sessionOptions(value: unknown): Pick<ChatNewResult, "models" | "configOptions"> {

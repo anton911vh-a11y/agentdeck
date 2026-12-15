@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isDangerousCommand, isWithinCwd } from "@agentdeck/acp-bridge";
 import type {
-  AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary,
-  ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
+  AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatImageAttachment, ChatMessage, ChatNewRequest,
+  ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
 } from "@agentdeck/protocol";
-import { basename } from "node:path";
+import { basename, extname, sep } from "node:path";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
-import { stageAttachments } from "./attachments.ts";
+import { stageAttachments, uploadsDir } from "./attachments.ts";
 import { CodexAppServer, type CodexAppServerOptions } from "./codexAppServer.ts";
 import {
   asArray, asRecord, asText, isoDate, newestFirst, PERMISSION_MODE_OPTIONS, PLAN_MODE_PROMPT_PREFIX,
@@ -185,23 +186,74 @@ function parseRateLimitsPayload(raw: unknown, prev?: AgentQuotaInfo): AgentQuota
   };
 }
 
-function userMessageContent(content: unknown): string {
-  const parts: string[] = [];
-  for (const block of asArray(content).map(asRecord)) {
-    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
-    else if (block.type === "localImage" || block.type === "image") parts.push("[Изображение]");
+const MAX_PREVIEW_IMAGE_BYTES = 700_000;
+
+function mimeFromImagePath(path: string): string {
+  switch (extname(path).toLowerCase()) {
+    case ".png": return "image/png";
+    case ".webp": return "image/webp";
+    case ".gif": return "image/gif";
+    default: return "image/jpeg";
   }
-  return parts.join("") || textBlocks(content);
 }
 
-export function codexItemMessage(value: unknown): ChatMessage | undefined {
+function readUploadedImage(path: string, deckHome?: string): ChatImageAttachment | undefined {
+  if (!deckHome) return undefined;
+  try {
+    const allowedDir = realpathSync(uploadsDir(deckHome));
+    const realPath = realpathSync(path);
+    const prefix = allowedDir.endsWith(sep) ? allowedDir : allowedDir + sep;
+    if (!realPath.startsWith(prefix)) return undefined;
+    const info = statSync(realPath);
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_PREVIEW_IMAGE_BYTES) return undefined;
+    return {
+      data: readFileSync(realPath).toString("base64"),
+      mimeType: mimeFromImagePath(realPath),
+      name: basename(realPath),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function extractCodexUserContent(content: unknown, deckHome?: string): { text: string; images: ChatImageAttachment[] } {
+  const parts: string[] = [];
+  const images: ChatImageAttachment[] = [];
+  for (const block of asArray(content).map(asRecord)) {
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    } else if (block.type === "localImage") {
+      const p = asText(block.path);
+      const loaded = p ? readUploadedImage(p, deckHome) : undefined;
+      if (loaded) images.push(loaded);
+      else parts.push("[Изображение]");
+    } else if (block.type === "image") {
+      const data = asText(block.data);
+      const url = asText(block.url);
+      if (data) {
+        images.push({ data, mimeType: asText(block.mimeType) ?? "image/jpeg" });
+      } else if (url && /^data:image\/[a-z0-9.+-]+;base64,/i.test(url)) {
+        const comma = url.indexOf(",");
+        const mime = url.slice(5, url.indexOf(";")) || "image/jpeg";
+        images.push({ data: url.slice(comma + 1), mimeType: mime });
+      } else {
+        parts.push("[Изображение]");
+      }
+    }
+  }
+  return { text: parts.join("") || (images.length ? "" : textBlocks(content)), images };
+}
+
+export function codexItemMessage(value: unknown, deckHome?: string): ChatMessage | undefined {
   const item = asRecord(value);
   const id = asText(item.id);
   if (!id) return;
   const at = isoDate(item.startedAtMs ?? item.completedAtMs);
   switch (item.type) {
-    case "userMessage":
-      return { id, at, role: "user", text: userMessageContent(item.content) };
+    case "userMessage": {
+      const { text, images } = extractCodexUserContent(item.content, deckHome);
+      return { id, at, role: "user", text, ...(images.length ? { images } : {}) };
+    }
     case "agentMessage":
       return { id, at, role: "assistant", text: asText(item.text) ?? "" };
     case "reasoning": {
@@ -755,7 +807,7 @@ export class CodexChats implements CustomChatBackend {
     for (const turn of asArray(thread.turns)) {
       const turnRec = asRecord(turn);
       for (const item of asArray(turnRec.items)) {
-        const msg = codexItemMessage(item);
+        const msg = codexItemMessage(item, this.deckHome);
         if (msg) rawMessages.push(msg);
       }
       const turnErr = asRecord(turnRec.error);

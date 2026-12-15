@@ -9,7 +9,7 @@ import { zstdCompressSync } from "node:zlib";
 import { decompress } from "fzstd";
 import { isPermissionMode, type AcpHub } from "@agentdeck/acp-bridge";
 import type {
-  ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary, ChatToolCall,
+  ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult, ChatSummary, ChatToolCall,
   PermissionMode, SubagentModelRef, SubagentSettings,
 } from "@agentdeck/protocol";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, readJson, saveAgentPrefs, writeJson } from "../config.ts";
@@ -47,13 +47,22 @@ export interface DshChatsOptions {
   isPrompting?: (sessionId: string) => boolean;
 }
 
-function contentWithImages(blocks: unknown[]): string {
+function extractDshContent(blocks: unknown[]): { text: string; images: ChatImageAttachment[] } {
   const parts: string[] = [];
+  const images: ChatImageAttachment[] = [];
   for (const block of asArray(blocks).map(asRecord)) {
-    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
-    else if (block.type === "image") parts.push("[Изображение]");
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    } else if (block.type === "image") {
+      const data = asText(block.data);
+      if (data) {
+        images.push({ data, mimeType: asText(block.mimeType ?? block.mediaType) ?? "image/jpeg" });
+      } else {
+        parts.push("[Изображение]");
+      }
+    }
   }
-  return parts.join("");
+  return { text: parts.join(""), images };
 }
 
 export function parseDshLog(compressed: Uint8Array): DshHistory {
@@ -83,8 +92,10 @@ export function parseDshLog(compressed: Uint8Array): DshHistory {
         break;
       case "user/message": {
         const source = asRecord(data.source).kind;
-        const text = contentWithImages(asArray(data.content));
-        if (text && (source === undefined || source === "user")) messages.push({ id, role: "user", text, at });
+        const { text, images } = extractDshContent(asArray(data.content));
+        if ((text || images.length) && (source === undefined || source === "user")) {
+          messages.push({ id, role: "user", text, ...(images.length ? { images } : {}), at });
+        }
         break;
       }
       case "assistant/message": {

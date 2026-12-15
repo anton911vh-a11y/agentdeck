@@ -71,8 +71,16 @@ private data class HistoryTool(
 )
 
 @Serializable
+private data class HistoryImage(
+    val data: String,
+    val mimeType: String = "image/jpeg",
+    val name: String? = null,
+)
+
+@Serializable
 private data class HistoryMessage(
-    val role: String, val text: String, val thinking: String? = null, val tools: List<HistoryTool> = emptyList(),
+    val role: String, val text: String, val thinking: String? = null,
+    val tools: List<HistoryTool> = emptyList(), val images: List<HistoryImage> = emptyList(),
 )
 
 @Serializable
@@ -100,13 +108,18 @@ internal fun chatSnapshot(result: JsonObject): ChatSnapshot {
     val snapshot = result.decode<OpenChat>()
     if (snapshot.sessionId.isBlank()) throw RelayError("Агент не вернул идентификатор сессии")
     val items = buildList {
-        snapshot.messages.forEach { message ->
+        snapshot.messages.forEachIndexed { msgIdx, message ->
             message.thinking?.takeIf(String::isNotEmpty)?.let { add(ChatItem.Text(it, "thinking")) }
             message.tools.forEach { tool ->
                 val detail = listOfNotNull(tool.input, tool.output).filter(String::isNotBlank).joinToString("\n\n")
                 add(ChatItem.Tool(tool.id, tool.title ?: tool.name, tool.status.orEmpty(), detail, tool.name))
             }
-            if (message.text.isNotEmpty()) add(ChatItem.Text(message.text, message.role))
+            val imgs = message.images.mapIndexedNotNull { imgIdx, img ->
+                img.data.takeIf(String::isNotBlank)?.let {
+                    ChatImage("hist:$msgIdx:$imgIdx:${it.hashCode()}", it, img.mimeType, img.name)
+                }
+            }
+            if (message.text.isNotEmpty() || imgs.isNotEmpty()) add(ChatItem.Text(message.text, message.role, imgs))
         }
     }
     return ChatSnapshot(snapshot.sessionId, snapshot.cwd, snapshot.title, Conversation(items).withOptions(result),

@@ -20,7 +20,7 @@ import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host } from "./store.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
-import { PWA_MANIFEST, PWA_SW, WEB_CLIENT_HTML, WEB_CLIENT_JS } from "./webClient.ts";
+import { PWA_ICON_SVG, PWA_MANIFEST, PWA_SW, WEB_CLIENT_HTML, WEB_CLIENT_JS } from "./webClient.ts";
 
 export interface RelayOptions {
   port: number;
@@ -39,7 +39,7 @@ export interface RelayOptions {
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.9";
+const APP_VERSION = process.env.APP_VERSION || "0.0.10";
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const UI_PATH = /^\/ui\/([\w-]+)(\/.*)?$/;
@@ -394,6 +394,13 @@ export async function createRelayServer(options: RelayOptions) {
       res.end(PWA_MANIFEST);
       return;
     }
+    if (pathname === "/icon.svg" && method === "GET") {
+      res.statusCode = 200;
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+      res.end(PWA_ICON_SVG);
+      return;
+    }
     if (pathname === "/sw.js" && method === "GET") {
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/javascript; charset=utf-8");
@@ -449,7 +456,7 @@ export async function createRelayServer(options: RelayOptions) {
         const apkStat = options.apkPath && existsSync(options.apkPath) ? await stat(options.apkPath).catch(() => undefined) : undefined;
         payloadText = JSON.stringify({
           appVersion: APP_VERSION,
-          versionCode: 9,
+          versionCode: 10,
           tag: `v${APP_VERSION}`,
           githubRepo: GITHUB_REPO,
           apkUrl: `${origin!.origin}/download/agentdeck.apk`,

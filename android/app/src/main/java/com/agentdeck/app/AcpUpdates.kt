@@ -6,8 +6,15 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.*
 
+internal data class ChatImage(
+    val id: String,
+    val base64Data: String,
+    val mimeType: String = "image/jpeg",
+    val name: String? = null,
+)
+
 internal sealed interface ChatItem {
-    data class Text(val text: String, val role: String) : ChatItem
+    data class Text(val text: String, val role: String, val images: List<ChatImage> = emptyList()) : ChatItem
     data class Tool(val id: String, val title: String, val status: String, val detail: String, val name: String? = null) : ChatItem
     data class Plan(val entries: List<String>) : ChatItem
 }
@@ -149,7 +156,20 @@ internal fun Conversation.update(payload: JsonObject): Conversation {
                 "user_message_chunk" -> "user"
                 else -> "assistant"
             }
-            appendText(contentText(update["content"]), role, merge = true).copy(stopReason = null)
+            val rawContent = update["content"]
+            val objContent = rawContent as? JsonObject
+            if (role != "thinking" && objContent?.str("type") == "image") {
+                val data = objContent.str("data")
+                if (!data.isNullOrBlank()) {
+                    val img = ChatImage(
+                        id = "stream:${items.size}:${data.hashCode()}",
+                        base64Data = data,
+                        mimeType = objContent.str("mimeType") ?: "image/jpeg",
+                    )
+                    return appendText("", role, merge = true, images = listOf(img)).copy(stopReason = null)
+                }
+            }
+            appendText(contentText(rawContent), role, merge = true).copy(stopReason = null)
         }
         "tool_call", "tool_call_update" -> {
             val id = update.str("toolCallId") ?: return this
@@ -175,11 +195,19 @@ internal fun Conversation.update(payload: JsonObject): Conversation {
     }
 }
 
-internal fun Conversation.appendText(text: String, role: String, merge: Boolean = false): Conversation {
-    if (text.isEmpty()) return this
+internal fun Conversation.appendText(
+    text: String,
+    role: String,
+    merge: Boolean = false,
+    images: List<ChatImage> = emptyList(),
+): Conversation {
+    if (text.isEmpty() && images.isEmpty()) return this
     val last = items.lastOrNull() as? ChatItem.Text
-    return copy(items = if (merge && last?.role == role) items.dropLast(1) + last.copy(text = last.text + text)
-        else items + ChatItem.Text(text, role))
+    return copy(items = if (merge && last?.role == role) {
+        items.dropLast(1) + last.copy(text = last.text + text, images = last.images + images)
+    } else {
+        items + ChatItem.Text(text, role, images)
+    })
 }
 
 internal fun Conversation.completed(result: JsonObject) = copy(

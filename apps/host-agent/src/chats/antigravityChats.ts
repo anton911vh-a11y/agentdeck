@@ -17,9 +17,20 @@ export function antigravityMessages(updates: AcpSessionUpdateParams[]): ChatMess
     const type = update.sessionUpdate;
     if (type === "user_message_chunk" || type === "agent_message_chunk" || type === "agent_thought_chunk") {
       const content = asRecord(update.content);
+      const role = type === "user_message_chunk" ? "user" : "assistant";
+      if (content.type === "image" && type !== "agent_thought_chunk") {
+        const data = asText(content.data);
+        if (!data) continue;
+        if (active?.role !== role) {
+          active = { id: "acp-" + messages.length, role, text: "" };
+          messages.push(active);
+        }
+        active.images ??= [];
+        active.images.push({ data, mimeType: asText(content.mimeType) ?? "image/jpeg" });
+        continue;
+      }
       const text = asText(content.text);
       if (content.type !== "text" || !text) continue;
-      const role = type === "user_message_chunk" ? "user" : "assistant";
       if (active?.role !== role) {
         active = { id: "acp-" + messages.length, role, text: "" };
         messages.push(active);

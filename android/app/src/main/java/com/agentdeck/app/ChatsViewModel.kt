@@ -441,17 +441,23 @@ internal class ChatsViewModel(
         val room = mutable.value.room ?: return false
         val id = room.sessionId ?: return false
         if (room.readOnly || (text.isBlank() && attachments.isEmpty())) return false
+        val chatImages = attachments.mapNotNull { item ->
+            if (item.isImage && !item.base64Data.isNullOrBlank()) {
+                ChatImage(item.id, item.base64Data, item.mimeType, item.name)
+            } else null
+        }
+        val nonImageAttachments = attachments.filterNot { it.isImage && !it.base64Data.isNullOrBlank() }
         val displayUserText = buildString {
             if (text.isNotBlank()) append(text)
-            if (attachments.isNotEmpty()) {
+            if (nonImageAttachments.isNotEmpty()) {
                 if (isNotEmpty()) append("\n")
-                append(attachments.joinToString(" ") { if (it.isImage) "[Фото: ${it.name}]" else "[Файл: ${it.name}]" })
+                append(nonImageAttachments.joinToString(" ") { "[Файл: ${it.name}]" })
             }
         }
         mutable.update {
             it.copy(
                 prompting = true, error = null,
-                conversation = it.conversation.appendText(displayUserText, "user").copy(stopReason = null),
+                conversation = it.conversation.appendText(displayUserText, "user", images = chatImages).copy(stopReason = null),
             )
         }
         DeckKeepAliveService.setRunning(container.context, true, "${mutable.value.agent?.appName ?: "Агент"}: ${room.title}")

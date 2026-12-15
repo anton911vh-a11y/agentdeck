@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import type {
-  AcpInitializeResult, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall,
+  AcpInitializeResult, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall,
   PermissionMode, SubagentSettings,
 } from "@agentdeck/protocol";
 import type { Logger } from "@agentdeck/acp-bridge";
@@ -64,14 +64,24 @@ const DEFAULT_CLAUDE_MODELS = [
   { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
 ];
 
-function extractUserText(content: unknown): string {
-  if (typeof content === "string") return content;
+function extractUserContent(content: unknown): { text: string; images: ChatImageAttachment[] } {
+  if (typeof content === "string") return { text: content, images: [] };
   const parts: string[] = [];
+  const images: ChatImageAttachment[] = [];
   for (const block of asArray(content).map(asRecord)) {
-    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
-    else if (block.type === "image") parts.push("[Изображение]");
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    } else if (block.type === "image") {
+      const src = asRecord(block.source);
+      const data = asText(src.data ?? block.data);
+      if (data) {
+        images.push({ data, mimeType: asText(src.media_type ?? block.mimeType) ?? "image/jpeg" });
+      } else {
+        parts.push("[Изображение]");
+      }
+    }
   }
-  return parts.join("\n").trim();
+  return { text: parts.join("\n").trim(), images };
 }
 
 function cleanUserTitle(text: string): string {
@@ -137,11 +147,11 @@ export function parseClaudeLines(lines: Iterable<string>): ParsedClaudeSession {
           }
         }
       }
-      const text = extractUserText(content);
-      if (text) {
-        const cleaned = cleanUserTitle(text);
+      const { text, images } = extractUserContent(content);
+      if (text || images.length) {
+        const cleaned = cleanUserTitle(text || "[Изображение]");
         if (!firstPrompt && cleaned) firstPrompt = cleaned;
-        messages.push({ id: asText(rec.uuid) ?? `cl-u-${idx}`, role: "user", text, at: ts });
+        messages.push({ id: asText(rec.uuid) ?? `cl-u-${idx}`, role: "user", text, ...(images.length ? { images } : {}), at: ts });
       }
       continue;
     }

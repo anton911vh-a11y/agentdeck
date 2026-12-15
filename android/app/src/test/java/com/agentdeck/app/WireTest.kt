@@ -110,4 +110,27 @@ class WireTest {
         assertEquals("в 15:23 (через 3 ч 23 мин)", formatQuotaReset("2026-12-15T12:23:00Z", now, zone))
         assertEquals("19 дек. в 13:34 (через 4 дн. 1 ч)", formatQuotaReset("2026-12-19T10:34:00Z", now, zone))
     }
+
+    @Test fun preservesImageAttachmentsInHistoryAndUpdates() {
+        val snap = chatSnapshot(parseJson("""{
+            "sessionId": "s1",
+            "cwd": "/work/app",
+            "messages": [
+                {"role": "user", "text": "", "images": [{"data": "AQID", "mimeType": "image/png", "name": "shot.png"}]}
+            ]
+        }""")!!)
+        assertEquals(1, snap.conversation.items.size)
+        val first = snap.conversation.items[0] as ChatItem.Text
+        assertEquals("user", first.role)
+        assertEquals(1, first.images.size)
+        assertEquals("AQID", first.images[0].base64Data)
+        assertEquals("shot.png", first.images[0].name)
+
+        val streamed = Conversation().update(parseJson("""{
+            "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "image", "data": "BAUG", "mimeType": "image/jpeg"}}
+        }""")!!)
+        val streamedItem = streamed.items.single() as ChatItem.Text
+        assertEquals(1, streamedItem.images.size)
+        assertEquals("BAUG", streamedItem.images[0].base64Data)
+    }
 }

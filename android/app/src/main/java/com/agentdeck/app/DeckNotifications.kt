@@ -86,7 +86,7 @@ internal class DeckNotifications(private val context: Context) {
                 Notification.Builder(context, channel)
                     .setContentTitle(title)
                     .setContentText(text)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setSmallIcon(R.drawable.ic_stat_agentdeck)
                     .setContentIntent(intent)
                     .setAutoCancel(true)
                     .build(),
@@ -116,7 +116,7 @@ internal class DeckNotifications(private val context: Context) {
                     .setContentTitle("Требуется разрешение")
                     .setContentText(title)
                     .setStyle(Notification.BigTextStyle().bigText(title))
-                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setSmallIcon(R.drawable.ic_stat_agentdeck)
                     .setCategory(Notification.CATEGORY_MESSAGE)
                     .setContentIntent(intent)
                     .setAutoCancel(true)

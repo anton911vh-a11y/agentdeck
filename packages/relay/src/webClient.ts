@@ -1,10 +1,29 @@
+export const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#0C1733"/><stop offset="52%" stop-color="#132552"/><stop offset="100%" stop-color="#081024"/></linearGradient>
+<linearGradient id="ch" x1="22" y1="35" x2="86" y2="76" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="48%" stop-color="#2563EB"/><stop offset="100%" stop-color="#1D4ED8"/></linearGradient>
+</defs>
+<rect width="108" height="108" rx="22" fill="url(#bg)"/>
+<rect x="28" y="22" width="15" height="11" rx="2.6" fill="#38BDF8"/>
+<rect x="46" y="18.5" width="16" height="14.5" rx="2.8" fill="#6366F1"/>
+<rect x="65" y="22" width="15" height="11" rx="2.6" fill="#2DD4BF"/>
+<rect x="21" y="35.5" width="66" height="39.5" rx="7" fill="url(#ch)"/>
+<rect x="28.5" y="41" width="51" height="28.5" rx="4" fill="#09101F"/>
+<circle cx="73.5" cy="46.2" r="2.2" fill="#34D399"/>
+<path d="M37.5,49 L46,55.2 L37.5,61.4" fill="none" stroke="#BAE6FD" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="50.5" y="59.4" width="13.5" height="3.4" rx="1.7" fill="#34D399"/>
+<path d="M48,75 H60 L62.5,81 H45.5 Z" fill="#1E40AF"/>
+<rect x="34" y="80" width="40" height="5" rx="2.5" fill="#38BDF8"/>
+</svg>`;
+
 export const PWA_MANIFEST = JSON.stringify({
   name: "AgentDeck",
   short_name: "AgentDeck",
   start_url: "/",
   display: "standalone",
-  background_color: "#0F0F10",
-  theme_color: "#0F0F10",
+  background_color: "#0C1733",
+  theme_color: "#0C1733",
+  icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any maskable" }],
 }, null, 2);
 
 export const PWA_SW = `self.addEventListener('install', () => self.skipWaiting());
@@ -16,7 +35,8 @@ export const WEB_CLIENT_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
-<meta name="theme-color" content="#0F0F10" />
+<meta name="theme-color" content="#0C1733" />
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <title>AgentDeck</title>
 <style>
@@ -47,6 +67,11 @@ textarea{width:100%;resize:none;min-height:44px;max-height:140px;background:var(
 input[type=text],input[type=password],input[type=email]{width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
 .muted{color:var(--muted);font-size:12.5px}
 .pill{font-size:12px;padding:3px 8px;border-radius:999px;background:#23252F;border:1px solid var(--line);display:inline-flex;align-items:center;gap:4px}
+.thumb-wrap{position:relative;display:inline-block;width:58px;height:58px;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.thumb{width:100%;height:100%;object-fit:cover;display:block}
+.thumb-x{position:absolute;top:2px;right:2px;width:18px;height:18px;border-radius:999px;border:none;background:rgba(13,14,18,.82);color:#fff;cursor:pointer;line-height:18px;padding:0;font-size:12px}
+.msg-imgs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.msg-img{max-width:240px;max-height:200px;border-radius:10px;object-fit:cover;border:1px solid var(--line);display:block}
 .hidden{display:none!important}
 </style>
 </head>
@@ -223,7 +248,7 @@ function applyOpenedRoom(r) {
       role: 'tool', toolId: t.id, title: t.title || t.name, status: t.status || '',
       detail: [t.input, t.output].filter(Boolean).join('\n'),
     }));
-    if (m.text) out.push({ role: m.role, text: m.text });
+    if (m.text || (m.images && m.images.length)) out.push({ role: m.role, text: m.text || '', images: m.images || [] });
     return out;
   });
 }
@@ -287,7 +312,10 @@ async function sendPrompt() {
     if (a.isImage) blocks.push({ type: 'image', data: a.base64, mimeType: a.mime });
     else blocks.push({ type: 'resource', resource: { uri: 'file:///' + encodeURIComponent(a.name), name: a.name, mimeType: a.mime, blob: a.base64 } });
   }
-  S.items.push({ role: 'user', text: txt || S.attachments.map(a => '[Файл: ' + a.name + ']').join(' ') });
+  const imgList = S.attachments.filter(a => a.isImage).map(a => ({ data: a.base64, mimeType: a.mime || 'image/jpeg', name: a.name }));
+  const fileLabels = S.attachments.filter(a => !a.isImage).map(a => '[Файл: ' + a.name + ']').join(' ');
+  const userText = [txt, fileLabels].filter(Boolean).join('\\n');
+  S.items.push({ role: 'user', text: userText, images: imgList });
   box.value = ''; S.attachments = []; S.prompting = true; render();
   try {
     const res = await rpc('session/prompt', { sessionId: S.room.sessionId, prompt: blocks });
@@ -374,7 +402,12 @@ function render() {
     }
     S.items.forEach(it => {
       if (it.role === 'tool') body += '<div class="tool"><b>' + esc(it.title) + '</b> <span class="muted">' + esc(it.status) + '</span>' + (it.detail ? '<pre>' + esc(it.detail) + '</pre>' : '') + '</div>';
-      else body += '<div class="msg ' + esc(it.role) + '">' + esc(it.text) + '</div>';
+      else {
+        const imgsHtml = (it.images && it.images.length)
+          ? '<div class="msg-imgs">' + it.images.map(img => '<img class="msg-img" src="data:' + esc(img.mimeType || 'image/jpeg') + ';base64,' + esc(img.data) + '" alt="' + esc(img.name || 'Фото') + '" />').join('') + '</div>'
+          : '';
+        body += '<div class="msg ' + esc(it.role) + '">' + imgsHtml + esc(it.text) + '</div>';
+      }
     });
   }
   const modelOpt = S.options.find(o => o.category === 'model' || o.id === 'model');
@@ -396,7 +429,10 @@ function render() {
       ? '<div class="composer"><div class="row">'
         + (modelOpt ? '<select data-change="model-select" data-config-id="' + esc(modelOpt.id) + '">' + modelChoices.map(m => '<option value="' + esc(m.value) + '"' + (m.value === modelOpt.currentValue ? ' selected' : '') + '>' + esc(m.name) + '</option>').join('') + '</select>' : '')
         + '<label class="btn">+ Файл<input type="file" multiple hidden data-change="attach-files" /></label>'
-        + S.attachments.map((a, i) => '<span class="pill">' + esc(a.name) + ' <button type="button" class="btn inline-x" data-action="remove-att" data-idx="' + i + '">×</button></span>').join('')
+        + S.attachments.map((a, i) => a.isImage
+          ? '<span class="thumb-wrap"><img class="thumb" src="data:' + esc(a.mime || 'image/jpeg') + ';base64,' + esc(a.base64) + '" alt="' + esc(a.name) + '" /><button type="button" class="thumb-x" data-action="remove-att" data-idx="' + i + '">×</button></span>'
+          : '<span class="pill">' + esc(a.name) + ' <button type="button" class="btn inline-x" data-action="remove-att" data-idx="' + i + '">×</button></span>'
+        ).join('')
         + '</div><div class="row"><textarea id="msgBox" placeholder="Сообщение…"></textarea>'
         + (S.prompting ? '<button class="btn danger" data-action="stop-prompt">Стоп</button>' : '<button class="btn primary" data-action="send-prompt">↑</button>')
         + '</div></div>'

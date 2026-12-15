@@ -14,6 +14,9 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,7 +43,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -339,6 +344,8 @@ private fun ChatRoomScreen(
     var gitSheet by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
     var attachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
+    var previewAttachment by remember { mutableStateOf<ChatImage?>(null) }
+    previewAttachment?.let { img -> FullscreenImageDialog(img) { previewAttachment = null } }
     val list = rememberLazyListState()
     val focus = LocalFocusManager.current
     val conversation = state.conversation
@@ -601,20 +608,54 @@ private fun ChatRoomScreen(
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                     if (attachments.isNotEmpty()) {
                         Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             attachments.forEach { item ->
-                                InputChip(
-                                    selected = false,
-                                    onClick = {},
-                                    label = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp)) },
-                                    trailingIcon = {
-                                        IconButton(onClick = { attachments = attachments.filterNot { it.id == item.id } }, Modifier.size(18.dp)) {
-                                            Icon(Icons.Default.Close, "Убрать", Modifier.size(14.dp))
+                                val thumb = remember(item.id, item.base64Data) {
+                                    if (item.isImage && !item.base64Data.isNullOrBlank()) {
+                                        decodeBase64Image("draft:${item.id}", item.base64Data, 256)
+                                    } else null
+                                }
+                                if (thumb != null && item.base64Data != null) {
+                                    Box(Modifier.size(68.dp)) {
+                                        Image(
+                                            bitmap = thumb,
+                                            contentDescription = item.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    previewAttachment = ChatImage(item.id, item.base64Data, item.mimeType, item.name)
+                                                },
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(3.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xCC0D0E12))
+                                                .clickable { attachments = attachments.filterNot { it.id == item.id } },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Default.Close, "Убрать", Modifier.size(13.dp), tint = Color.White)
                                         }
-                                    },
-                                )
+                                    }
+                                } else {
+                                    InputChip(
+                                        selected = false,
+                                        onClick = {},
+                                        label = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp)) },
+                                        trailingIcon = {
+                                            IconButton(onClick = { attachments = attachments.filterNot { it.id == item.id } }, Modifier.size(18.dp)) {
+                                                Icon(Icons.Default.Close, "Убрать", Modifier.size(14.dp))
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

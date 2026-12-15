@@ -36,7 +36,7 @@ internal class DeckKeepAliveService : Service() {
             val notification = Notification.Builder(this, channelId)
                 .setContentTitle("AgentDeck")
                 .setContentText(title)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setSmallIcon(R.drawable.ic_stat_agentdeck)
                 .setContentIntent(tapIntent)
                 .setOngoing(true)
                 .build()
