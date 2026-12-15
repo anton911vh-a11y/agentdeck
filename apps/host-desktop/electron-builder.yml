@@ -1,0 +1,61 @@
+appId: com.agentdeck.host
+productName: AgentDeck Host
+copyright: Copyright © AgentDeck
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: ../host-agent/bin
+    to: host-agent/bin
+  - from: ../host-agent/dist
+    to: host-agent/dist
+  - from: ../../node_modules/ws
+    to: host-agent/node_modules/ws
+  - from: assets
+    to: assets
+asar: true
+npmRebuild: false
+artifactName: AgentDeck-Host-${version}-${os}-${arch}.${ext}
+protocols:
+  - name: AgentDeck Host
+    schemes:
+      - agentdeck
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.png
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - dmg
+    - zip
+  extendInfo:
+    NSHumanReadableCopyright: Copyright © AgentDeck
+win:
+  icon: build/icon.png
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AgentDeck Host
+  artifactName: AgentDeck-Host-Setup-${version}-${arch}.${ext}
+linux:
+  icon: build/icon.png
+  category: Development
+  maintainer: AgentDeck
+  synopsis: AgentDeck Host — удалённое управление AI-агентами
+  description: >
+    AgentDeck Host работает в системном трее, находит установленные AI-харнесы
+    (DeepSeek Harness, Antigravity, Codex, Claude Code и др.) и открывает к ним
+    защищённый доступ через ваш Relay-сервер.
+  target:
+    - AppImage
+    - deb
+  artifactName: AgentDeck-Host-${version}-${arch}.${ext}

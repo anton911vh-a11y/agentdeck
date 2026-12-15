@@ -12,8 +12,8 @@ android {
         applicationId = "com.agentdeck.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.0.11"
+        versionCode = 12
+        versionName = "0.0.12"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

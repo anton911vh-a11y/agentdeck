@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentDeck Host</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="onboarding" class="onboarding hidden">
+    <div class="onboarding-card">
+      <div class="onboarding-side">
+        <div class="brand brand-large">
+          <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="32" height="32"><rect width="32" height="32" rx="9" fill="#2563eb"/><circle cx="16" cy="9.5" r="2.6" fill="#fff"/><circle cx="9" cy="21.5" r="2.6" fill="#fff"/><circle cx="23" cy="21.5" r="2.6" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <span>AgentDeck <b>Host</b></span>
+        </div>
+        <h1>Подключите компьютер к вашему AgentDeck</h1>
+        <p class="lead">Приложение работает в фоне и в системном трее. Оно находит установленные AI-харнесы на этом компьютере и открывает к ним защищённый доступ из вашего Android-приложения и Web-интерфейса.</p>
+        <ul class="feature-list">
+          <li><span class="feature-dot"></span><div><b>Исходящий WSS-туннель</b><small>Никаких входящих портов и проброса NAT — компьютер сам подключается к вашему Relay.</small></div></li>
+          <li><span class="feature-dot"></span><div><b>Только выбранные папки</b><small>Агенты видят лишь разрешённые рабочие каталоги. Список можно менять в любой момент.</small></div></li>
+          <li><span class="feature-dot"></span><div><b>Автозапуск и трей</b><small>После привязки окно можно закрыть — AgentDeck Host продолжит работать в системном трее.</small></div></li>
+        </ul>
+        <div class="onboarding-foot">Версия приложения: <span id="ob-version">—</span></div>
+      </div>
+      <div class="onboarding-form-panel">
+        <form id="pair-form" autocomplete="off">
+          <h2>Привязка компьютера</h2>
+          <p class="form-note">Откройте AgentDeck на телефоне → <b>Компьютеры</b> → <b>Добавить компьютер</b> и возьмите оттуда адрес Relay и одноразовый код.</p>
+
+          <div id="deeplink-banner" class="banner hidden">
+            <div><b>Ссылка привязки получена</b><span id="deeplink-text"></span></div>
+            <button type="button" class="icon-btn" id="deeplink-dismiss" title="Скрыть">×</button>
+          </div>
+
+          <label class="field">
+            <span>Адрес Relay-сервера</span>
+            <input id="ob-relay" type="url" placeholder="https://relay.example.com:8444" spellcheck="false" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Код привязки</span>
+            <input id="ob-code" type="text" placeholder="7K4M-9Q2P" spellcheck="false" autocomplete="off" class="code-input">
+          </label>
+          <label class="field">
+            <span>Имя компьютера</span>
+            <input id="ob-name" type="text" maxlength="80" placeholder="Например, Рабочий Mac" spellcheck="false" autocomplete="off">
+          </label>
+
+          <div id="ob-error" class="form-error hidden"></div>
+
+          <button id="ob-submit" type="submit" class="btn btn-primary btn-wide">
+            <span class="btn-spinner hidden" id="ob-spinner"></span>
+            <span id="ob-submit-label">Подключить компьютер</span>
+          </button>
+          <p class="form-hint">Код одноразовый и действует 10 минут. После подключения настройте разрешённые папки в приложении.</p>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="app-shell" class="shell hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28"><rect width="32" height="32" rx="9" fill="#2563eb"/><circle cx="16" cy="9.5" r="2.6" fill="#fff"/><circle cx="9" cy="21.5" r="2.6" fill="#fff"/><circle cx="23" cy="21.5" r="2.6" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </span>
+        <span>AgentDeck <b>Host</b></span>
+      </div>
+
+      <div class="host-card" id="side-host">
+        <div class="host-card-name" id="side-host-name">—</div>
+        <div class="host-card-relay" id="side-host-relay">—</div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-nav="dashboard" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+          <span>Обзор</span>
+        </button>
+        <button class="nav-item" data-nav="logs" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span>Журнал</span>
+        </button>
+        <button class="nav-item" data-nav="settings" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08A1.7 1.7 0 0 0 10 5.09V5a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08c.24.62.83 1.03 1.5 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>
+          <span>Настройки</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div id="side-status" class="side-status">
+          <span class="status-dot" id="side-dot"></span>
+          <span id="side-status-text">—</span>
+        </div>
+        <div class="side-version" id="side-version">—</div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Обзор</h1>
+          <p id="page-subtitle" class="page-subtitle">—</p>
+        </div>
+        <div id="top-status" class="top-status"></div>
+      </header>
+
+      <section class="view active" id="view-dashboard">
+        <div class="card hero-card">
+          <div class="hero-head">
+            <div>
+              <div class="eyebrow">Состояние подключения</div>
+              <div class="hero-status" id="hero-status">—</div>
+              <div class="hero-sub" id="hero-sub">—</div>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn-ghost" type="button" data-action="rescan" id="btn-rescan">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                Пересканировать
+              </button>
+            </div>
+          </div>
+          <div id="diagram" class="diagram"></div>
+          <div class="meta-row" id="host-meta"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Агенты на компьютере</h2>
+                <p class="card-sub" id="agents-sub">—</p>
+              </div>
+              <span class="pill" id="agents-count">0</span>
+            </div>
+            <div id="agents-list" class="agents-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Разрешённые папки</h2>
+                <p class="card-sub">Агенты могут открывать только эти каталоги.</p>
+              </div>
+              <button class="btn btn-small" type="button" data-action="add-workspace">+ Папка</button>
+            </div>
+            <div id="workspaces-list" class="workspaces-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Последние события</h2>
+              <p class="card-sub">Что происходит между Relay, хостом и агентами.</p>
+            </div>
+            <button class="btn btn-small" type="button" data-nav-jump="logs">Весь журнал</button>
+          </div>
+          <div id="recent-logs" class="recent-logs"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-logs">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Журнал хоста</h2>
+              <p class="card-sub">Файл <code>logs/host.log</code> в каталоге AgentDeck.</p>
+            </div>
+            <div class="row-actions">
+              <button class="btn btn-small" type="button" data-action="copy-logs">Копировать</button>
+              <button class="btn btn-small" type="button" data-action="open-logs-folder">Открыть папку</button>
+            </div>
+          </div>
+          <pre id="logs-output" class="logs-output">Журнал пока пуст</pre>
+        </div>
+      </section>
+
+      <section class="view" id="view-settings">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Компьютер</h2>
+              <p class="card-sub">Имя видно в приложении AgentDeck и в списке хостов.</p>
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="field grow">
+              <span>Имя компьютера</span>
+              <input id="settings-name" type="text" maxlength="80" spellcheck="false">
+            </label>
+            <button class="btn btn-primary align-end" type="button" data-action="save-name">Сохранить</button>
+          </div>
+          <div class="kv-list" id="settings-host-info"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Автозапуск и трей</h2>
+              <p class="card-sub">AgentDeck Host должен быть запущен, чтобы телефон видел этот компьютер.</p>
+            </div>
+          </div>
+          <label class="switch-row">
+            <div>
+              <b>Запускать при входе в систему</b>
+              <small>Приложение стартует свёрнутым в системный трей и сразу восстанавливает туннель.</small>
+            </div>
+            <input type="checkbox" id="pref-autostart" class="switch">
+          </label>
+          <label class="switch-row">
+            <div>
+              <b>Сворачивать в трей при закрытии окна</b>
+              <small>Если выключить, закрытие окна завершит приложение и остановит туннель.</small>
+            </div>
+            <input type="checkbox" id="pref-minimize" class="switch">
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Рабочие папки</h2>
+              <p class="card-sub">Список каталогов, в которых агенту разрешено читать и изменять файлы.</p>
+            </div>
+            <button class="btn btn-small" type="button" data-action="add-workspace">+ Добавить папку</button>
+          </div>
+          <div id="settings-workspaces" class="workspaces-list"></div>
+        </div>
+
+        <div class="card danger-card">
+          <div class="card-head">
+            <div>
+              <h2>Отвязка компьютера</h2>
+              <p class="card-sub">Удаляет локальный токен и останавливает туннель. Хост останется в списке на Relay, пока вы не удалите его в приложении.</p>
+            </div>
+          </div>
+          <div id="unpair-area"></div>
+        </div>
+
+        <div class="card about-card">
+          <div class="about-row">
+            <div><b id="about-version">AgentDeck Host</b><small id="about-platform">—</small></div>
+            <button class="btn btn-small" type="button" data-action="open-github">GitHub</button>
+          </div>
+          <div class="about-home" id="about-home">—</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

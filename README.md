@@ -1,6 +1,6 @@
 # AgentDeck — пульт для DeepSeek Harness, Antigravity, Codex и Claude Code
 
-Android-приложение + Web/PWA-клиент + self-hosted Relay-сервер + агент для компьютера (macOS, Windows, Debian/Ubuntu Linux). Позволяет с телефона из любой точки мира управлять ИИ-агентами, запущенными на ваших компьютерах за NAT.
+Android-приложение + Web/PWA-клиент + self-hosted Relay-сервер + настольное приложение и демон для компьютера (macOS, Windows, Linux). Позволяет с телефона из любой точки мира управлять ИИ-агентами, запущенными на ваших компьютерах за NAT.
 
 ## Основные возможности
 
@@ -61,28 +61,36 @@ adb install -r dist/agentdeck-debug.apk
 
 Первый зарегистрированный аккаунт автоматически становится администратором сервера. После регистрации администратора рекомендуется установить `ALLOW_REGISTRATION=false` — новых пользователей администратор сможет добавлять прямо из приложения (*Настройки → Пользователи сервера*).
 
-## Подключение компьютеров (Host Agent)
+## Подключение компьютеров (AgentDeck Host)
 
-В приложении перейдите в *Компьютеры → Добавить компьютер* и выберите вашу ОС:
+В приложении перейдите в *Компьютеры → Добавить компьютер*. Для рабочего компьютера рекомендуется настольное приложение **AgentDeck Host** (macOS, Windows, Linux): оно живёт в системном трее, само находит DeepSeek Harness, Antigravity, Codex, Claude Code и другие харнесы, показывает связку «компьютер → Relay → агенты», умеет автозапуск и не требует установки Node.js.
 
-### Debian / Ubuntu Linux
+Установщики публикуются в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest):
+
+- **macOS** — `AgentDeck-Host-*-mac-*.dmg` (Apple Silicon и Intel);
+- **Windows** — `AgentDeck-Host-Setup-*-x64.exe` (NSIS, без прав администратора);
+- **Linux** — `AgentDeck-Host-*-x64.AppImage` или `.deb`.
+
+При первом запуске введите адрес Relay, одноразовый код привязки и имя компьютера — приложение сразу подключит хост и свернётся в трей после закрытия окна. Поддерживается ссылка `agentdeck://pair?relay=...&code=...&name=...` и автозапуск при входе в систему. Подробно об интерфейсе, трее, установщиках и сборке — в [docs/HOST_DESKTOP.md](docs/HOST_DESKTOP.md).
+
+### Headless-установка (сервер / терминал)
+
+Без графического интерфейса можно использовать прежние скрипты и CLI (потребуется Node.js ≥ 22):
+
+**Debian / Ubuntu Linux**
 
 ```bash
 curl -fsSL https://relay.example.com:8444/download/install-linux.sh | bash -s -- --code "<КОД>" --relay https://relay.example.com:8444
 ```
 
-Скрипт при необходимости установит Node.js 22 LTS, скачает автономный архив `agentdeck-host-linux.tar.gz`, привяжет хост и настроит `systemd`-службу `agentdeck-host.service`.
-
-### Windows (PowerShell)
+**Windows (PowerShell)**
 
 ```powershell
 irm https://relay.example.com:8444/download/install-windows.ps1 -OutFile $env:TEMP\install-agentdeck.ps1
 powershell -ExecutionPolicy Bypass -File $env:TEMP\install-agentdeck.ps1 -Code "<КОД>" -Relay https://relay.example.com:8444
 ```
 
-Скрипт проверит Node.js ≥ 22, установит автономный пакет `agentdeck-host-windows.zip`, привяжет хост и создаст фоновую задачу `AgentDeckHost` в Планировщике заданий без консольного окна.
-
-### macOS
+**macOS / вручную**
 
 ```bash
 npm exec agentdeck-host -- pair <КОД> --relay https://relay.example.com:8444
@@ -111,6 +119,7 @@ packages/protocol   общий контракт (TypeScript)
 packages/relay      relay-сервер и Web/PWA-клиент (Node.js)
 packages/acp-bridge ACP-клиент, хаб и политики разрешений
 apps/host-agent     фоновый демон для macOS, Windows и Linux
+apps/host-desktop   настольное приложение AgentDeck Host (Electron: трей, онбординг, установщики)
 android/            Android-приложение (Kotlin + Jetpack Compose)
 deploy/             Docker Compose, Caddy, systemd, шаблоны nginx
 scripts/            сборка APK, установщики Windows/Linux, проверки

@@ -240,10 +240,15 @@ async function run(config: HostConfig, home: string): Promise<void> {
     await registry.initialize();
     if (closing) return;
     tunnel.start();
+    const parentPid = Number(process.env.AGENTDECK_PARENT_PID || "");
     const check = setInterval(() => {
       try {
         const current = loadConfig(home);
-        if (!current || current.hostToken !== config.hostToken || current.hostId !== config.hostId) onSignal?.();
+        if (!current || current.hostToken !== config.hostToken || current.hostId !== config.hostId) {
+          onSignal?.();
+          return;
+        }
+        if (Number.isSafeInteger(parentPid) && parentPid > 0 && !isAlive(parentPid)) onSignal?.();
       } catch {
         logger.warn("Could not read daemon config");
       }

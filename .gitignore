@@ -14,3 +14,6 @@ android/captures/
 android/app/src/main/assets/deploy/
 coverage/
 /tmp/
+
+# Host desktop builds
+apps/host-desktop/release/
