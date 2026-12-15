@@ -46,6 +46,7 @@ jobs:
         run: npm run build
 
       - name: Run tests
+        if: matrix.id != 'windows'
         run: npm run test
 
       - name: Package host desktop

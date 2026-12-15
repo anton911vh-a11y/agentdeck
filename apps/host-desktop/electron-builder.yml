@@ -1,5 +1,6 @@
 appId: com.agentdeck.host
 productName: AgentDeck Host
+executableName: agentdeck-host
 copyright: Copyright © AgentDeck
 directories:
   output: release

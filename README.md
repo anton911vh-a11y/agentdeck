@@ -69,7 +69,7 @@ adb install -r dist/agentdeck-debug.apk
 
 - **macOS** — `AgentDeck-Host-*-mac-*.dmg` (Apple Silicon и Intel);
 - **Windows** — `AgentDeck-Host-Setup-*-x64.exe` (NSIS, без прав администратора);
-- **Linux** — `AgentDeck-Host-*-x64.AppImage` или `.deb`.
+- **Linux** — `AgentDeck-Host-*.AppImage` или `.deb`.
 
 При первом запуске введите адрес Relay, одноразовый код привязки и имя компьютера — приложение сразу подключит хост и свернётся в трей после закрытия окна. Поддерживается ссылка `agentdeck://pair?relay=...&code=...&name=...` и автозапуск при входе в систему. Подробно об интерфейсе, трее, установщиках и сборке — в [docs/HOST_DESKTOP.md](docs/HOST_DESKTOP.md).
 
