@@ -68,6 +68,8 @@ adb install -r dist/agentdeck-debug.apk
 
 Актуальные установщики публикуются в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest).
 
+**Android:** в каждом релизе лежат `agentdeck-debug.apk` и `version.json` (размер и SHA-256 APK для автообновления). Скачать последнюю версию: [agentdeck-debug.apk](https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/agentdeck-debug.apk).
+
 ### macOS
 
 1. Скачайте `AgentDeck-Host-<версия>-mac-arm64.dmg` для Apple Silicon или `AgentDeck-Host-<версия>-mac-x64.dmg` для Intel.

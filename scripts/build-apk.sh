@@ -27,5 +27,7 @@ fi
 
 mkdir -p ../dist
 cp app/build/outputs/apk/debug/app-debug.apk ../dist/agentdeck-debug.apk
-echo "APK: $(pwd)/app/build/outputs/apk/debug/app-debug.apk"
-echo "Copy: $(cd .. && pwd)/dist/agentdeck-debug.apk"
+cd "$ROOT_DIR"
+node scripts/write-version-manifest.mjs
+echo "APK: $(pwd)/android/app/build/outputs/apk/debug/app-debug.apk"
+echo "Copy: $(pwd)/dist/agentdeck-debug.apk"
