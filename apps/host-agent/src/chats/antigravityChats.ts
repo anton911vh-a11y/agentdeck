@@ -286,8 +286,8 @@ export class AntigravityChats implements ChatProvider {
     if (sessionId) await this.syncNativeMode(sessionId, mode);
   }
 
-  async options(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
-    const quota = await this.refreshQuota();
+  async options(forceQuota = false): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
+    const quota = await this.refreshQuota(forceQuota);
     return { ...this.mergeOptions(undefined, this.latestOptions), ...(quota ? { quota } : {}) };
   }
 

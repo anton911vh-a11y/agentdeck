@@ -1,10 +1,11 @@
-# AgentDeck — пульт для DeepSeek Harness, Antigravity, Codex и Claude Code
+# AgentDeck — пульт для DeepSeek Harness, Antigravity, Codex, Claude Code, OpenCode и MultiTool
 
 Android-приложение + Web/PWA-клиент + настольный клиент для компьютера + self-hosted Relay-сервер + настольное приложение и демон для компьютера (macOS, Windows, Linux). Позволяет с телефона из любой точки мира управлять ИИ-агентами, запущенными на ваших компьютерах за NAT.
 
 ## Основные возможности
 
-- **Единый интерфейс чатов** для **DeepSeek Harness (DSH)**, **Antigravity**, **Codex** и **Claude Code**: просмотр полной истории (сообщения, свёрнутые «Шаги агента» с рассуждениями, командами и планами), выбор модели и параметров, отправка скриншотов и файлов, продолжение и форк чатов.
+- **Единый интерфейс чатов** для **DeepSeek Harness (DSH)**, **Antigravity**, **Codex**, **Claude Code**, **OpenCode** и **MultiTool**: просмотр полной истории (сообщения, свёрнутые «Шаги агента» с рассуждениями, командами и планами), выбор модели и параметров, отправка скриншотов и файлов, продолжение и форк чатов.
+- **Автопродолжение при лимитах**: предупреждение о скором исчерпании лимита, планирование продолжения после сброса, ручной запуск/отмена и переключатель в параметрах чата.
 - **Гибкое управление правами (5 режимов)**: *По плану*, *Всегда спрашивать*, *Основные разрешения*, *В рамках проекта*, *Разрешать полностью*.
 - **Надёжные запросы разрешений**: ожидание подтверждения до 24 часов, синхронизация `x/permissions` при возврате в приложение, переход по уведомлению прямо в нужный чат/запрос, сворачивание диалога в баннер без отмены и автоочистка решённых уведомлений.
 - **Мульти-хост и мульти-сервер**: подключение нескольких компьютеров (macOS, Windows, Linux) с отображением ОС и версии, управление разрешёнными папками, логами, Git-диффами и агентами.
@@ -17,7 +18,7 @@ Android-приложение + Web/PWA-клиент + настольный кл�
 ## Архитектура
 
 ```text
-Android / Web / Desktop AgentDeck  ⇄  Relay (ваш VPS, TLS)  ⇄  Host Agent (macOS / Windows / Linux)  ⇄  DSH / Antigravity / Codex / Claude
+Android / Web / Desktop AgentDeck  ⇄  Relay (ваш VPS, TLS)  ⇄  Host Agent (macOS / Windows / Linux)  ⇄  DSH / Antigravity / Codex / Claude / OpenCode / MultiTool
 ```
 
 - **Relay** (`packages/relay`) — аккаунты и администрирование пользователей, привязка хостов, WSS-туннель, reverse-proxy для Web UI, раздача APK/установщиков и Web/PWA.
@@ -63,7 +64,7 @@ adb install -r dist/agentdeck-debug.apk
 
 ## Подключение компьютеров (AgentDeck Host)
 
-Настольное приложение **AgentDeck Host** устанавливается на компьютер с AI-харнесами (macOS, Windows, Linux), работает в системном трее, само находит DeepSeek Harness, Antigravity, Codex, Claude Code, Gemini и OpenCode, показывает связку «компьютер → Relay → агенты» и не требует установки Node.js — Host Agent и рантайм Electron уже встроены.
+Настольное приложение **AgentDeck Host** устанавливается на компьютер с AI-харнесами (macOS, Windows, Linux), работает в системном трее, само находит DeepSeek Harness, Antigravity, Codex, Claude Code, Gemini, OpenCode и MultiTool, показывает связку «компьютер → Relay → агенты» и не требует установки Node.js — Host Agent и рантайм Electron уже встроены.
 
 Актуальные установщики публикуются в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest).
 

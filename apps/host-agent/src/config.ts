@@ -36,26 +36,43 @@ export interface SubagentModelPref {
 }
 
 export interface AgentPrefs {
+  autoContinueOnLimit?: boolean;
   dsh?: {
     permissionMode?: PermissionMode | "read-only" | "workspace-write" | "danger-full-access";
     subagentModelSelection?: boolean;
     subagentAllowedModels?: SubagentModelPref[];
     autoApproveAll?: boolean;
+    autoContinueOnLimit?: boolean;
   };
   codex?: {
     permissionMode?: PermissionMode | "full" | "ask" | "read-only";
     subagentMode?: "auto" | "ask" | "off";
     defaultModel?: string;
     defaultEffort?: string;
+    autoContinueOnLimit?: boolean;
   };
   claude?: {
     permissionMode?: PermissionMode | "default" | "acceptEdits" | "plan" | "bypassPermissions";
     subagentMode?: "allow" | "restrict";
     defaultModel?: string;
+    autoContinueOnLimit?: boolean;
   };
   antigravity?: {
     permissionMode?: PermissionMode;
     autoApproveAll?: boolean;
+    autoContinueOnLimit?: boolean;
+  };
+  opencode?: {
+    permissionMode?: PermissionMode;
+    autoApproveAll?: boolean;
+    autoContinueOnLimit?: boolean;
+  };
+  multitool?: {
+    permissionMode?: PermissionMode;
+    autoApproveAll?: boolean;
+    defaultModel?: string;
+    defaultEffort?: string;
+    autoContinueOnLimit?: boolean;
   };
 }
 

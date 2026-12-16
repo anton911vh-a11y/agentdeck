@@ -130,7 +130,7 @@ export interface PairingClaimResponse {
 /* Unified chat API (custom x/chats/* JSON-RPC methods over the ACP WS)   */
 /* ------------------------------------------------------------------ */
 
-export type ChatSource = "dsh" | "antigravity" | "codex" | "claude" | "custom";
+export type ChatSource = "dsh" | "antigravity" | "codex" | "claude" | "opencode" | "multitool" | "custom";
 export type PermissionMode = "plan" | "ask_all" | "ask_major" | "project" | "full";
 
 export interface ChatToolCall {
@@ -197,13 +197,25 @@ export interface UsageLimitWindow {
   resetsAt?: IsoDate;
 }
 
+export interface QuotaAutoContinueInfo {
+  enabled: boolean;
+  scheduledAt?: IsoDate;
+  sessionId?: string;
+  attempts?: number;
+  status?: "scheduled" | "resuming";
+  reason?: string;
+}
+
 export interface AgentQuotaInfo {
   exhausted: boolean;
+  warning?: boolean;
+  warningMessage?: string;
   planType?: string;
   summary?: string;
   resetsAt?: IsoDate;
   windows: UsageLimitWindow[];
   creditsBalance?: string;
+  autoContinue?: QuotaAutoContinueInfo;
 }
 
 export interface ChatOpenResult {

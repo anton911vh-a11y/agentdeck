@@ -186,7 +186,7 @@ export async function probe(
 }
 
 export function versionFrom(output: string | undefined): string | undefined {
-  return output?.match(/\b\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?\b/)?.[0];
+  return output?.match(/\bv?(\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)\b/)?.[1];
 }
 
 export function relayOrigin(value: string): string {

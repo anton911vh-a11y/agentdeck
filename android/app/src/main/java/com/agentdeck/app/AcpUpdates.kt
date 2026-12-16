@@ -78,13 +78,24 @@ internal data class QuotaWindow(
     val resetsAt: String? = null,
     val group: String? = null,
 )
+internal data class QuotaAutoContinue(
+    val enabled: Boolean = true,
+    val scheduledAt: String? = null,
+    val sessionId: String? = null,
+    val attempts: Int? = null,
+    val status: String? = null,
+    val reason: String? = null,
+)
 internal data class AgentQuota(
     val exhausted: Boolean = false,
+    val warning: Boolean = false,
+    val warningMessage: String? = null,
     val planType: String? = null,
     val summary: String? = null,
     val resetsAt: String? = null,
     val windows: List<QuotaWindow> = emptyList(),
     val creditsBalance: String? = null,
+    val autoContinue: QuotaAutoContinue? = null,
 )
 internal data class Conversation(
     val items: List<ChatItem> = emptyList(),
@@ -277,16 +288,31 @@ internal fun parseAgentQuota(raw: JsonElement?): AgentQuota? {
         )
     }
     val exhausted = obj.flag("exhausted")
+    val warning = obj.flag("warning")
+    val warningMessage = obj.str("warningMessage")
     val summary = obj.str("summary")
     val creditsBalance = obj.str("creditsBalance")
-    if (windows.isEmpty() && summary == null && creditsBalance == null && !exhausted) return null
+    val autoContinue = (obj["autoContinue"] as? JsonObject)?.let { ac ->
+        QuotaAutoContinue(
+            enabled = ac.flag("enabled"),
+            scheduledAt = ac.str("scheduledAt"),
+            sessionId = ac.str("sessionId"),
+            attempts = ac.num("attempts")?.toInt(),
+            status = ac.str("status"),
+            reason = ac.str("reason"),
+        )
+    }
+    if (windows.isEmpty() && summary == null && creditsBalance == null && !exhausted && !warning && autoContinue == null) return null
     return AgentQuota(
         exhausted = exhausted,
+        warning = warning,
+        warningMessage = warningMessage,
         planType = obj.str("planType"),
         summary = summary,
         resetsAt = obj.str("resetsAt"),
         windows = windows,
         creditsBalance = creditsBalance,
+        autoContinue = autoContinue,
     )
 }
 

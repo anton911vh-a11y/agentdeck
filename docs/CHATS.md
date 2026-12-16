@@ -144,3 +144,32 @@ DSH защищает активную сессию kernel-flock на session.loc
 закрытия/переключения чата на компьютере. Codex в такой ситуации автоматически делает thread/fork
 и продолжает копию (с пояснением в UI), не затрагивая исходный тред. Для DSH полный handoff
 потребует моста внутрь процесса DSH Desktop (плагин, отдающий tokenized Web UI URL / session API).
+
+## OpenCode
+
+OpenCode подключается как ACP-агент (`opencode acp`, id `opencode`). `session/list` даёт сессии
+с заголовком, cwd и временем (дочерние и временные сессии скрыты); `session/load` воспроизводит
+историю и configOptions (model, effort, mode); `session/new` создаёт чат; `session/fork` — копию;
+ветка создаётся через новый чат с контекстом. Режим `plan` синхронизируется с нативным Session Mode,
+а permission modes применяются через AcpHub. CLI ищется в PATH, `~/.opencode/bin`, `~/.local/bin`
+и в `~/Library/Application Support/ai.opencode.desktop/cli/*/opencode-cli`.
+
+## MultiTool
+
+MultiTool (GigaTool Desktop) — форк OpenCode. Host поднимает его встроенный движок как отдельный
+headless sidecar (`ELECTRON_RUN_AS_NODE`, локальный порт со случайным паролем), а общается по HTTP+SSE:
+`GET /session` / `GET /session/{id}/message`, `POST /session`, `POST /session/{id}/prompt_async`,
+`POST /session/{id}/abort`, `POST /session/{id}/fork`, `GET /event`. Список сессий читается из
+`~/.local/share/gigatool/opencode.db` (SQLite), чтобы не сканировать домашние каталоги. Для доступа
+к моделям GigaTool install token читается из `opencode.settings` (на macOS расшифровывается через
+Keychain) и передаётся только окружению дочернего sidecar. История, стриминг, новые чаты, ветки и
+копии поддерживаются так же, как у остальных провайдеров.
+
+## Автопродолжение при лимитах
+
+`AutoContinueManager` следит за завершением ходов: при исчерпании лимита (по ошибке, тексту или
+quota) он планирует продолжение после ближайшего сброса (с буфером), сохраняет расписание в
+`auto-continue.json`, декорирует `AgentQuotaInfo.warning/autoContinue` и присылает `quota_update`
+в открытый чат. В параметрах сессии есть переключатель, «Продолжить сейчас» и «Отменить»; предупреждения
+показываются в чате при 85% лимита. Настройка хранится в `agent-prefs.json`.
+

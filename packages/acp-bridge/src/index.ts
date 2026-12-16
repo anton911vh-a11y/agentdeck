@@ -71,6 +71,8 @@ export interface HubOptions {
   onPermission?: (sessionId: string | undefined, request: JsonRpcRequest) => void;
   /** Called when a session/prompt turn finishes. */
   onPromptFinished?: (sessionId: string, stopReason: string) => void;
+  /** Called when a session/prompt RPC fails with an error. */
+  onPromptFailed?: (sessionId: string, errorMessage: string) => void;
   /** Transform prompt blocks (e.g. stage attachments) before forwarding to the agent. */
   transformPrompt?: (blocks: unknown[]) => Promise<unknown[]>;
   /** Called on state transitions, process exit and protocol errors. */
@@ -743,7 +745,16 @@ export class AcpHub {
     this.assertCurrent(connection);
     const prepared = await this.prepare(connection, message);
     this.assertCurrent(connection);
-    const response = await connection.request(prepared as JsonRpcRequest, timeoutMs);
+    let response: JsonRpcResponse;
+    try {
+      response = await connection.request(prepared as JsonRpcRequest, timeoutMs);
+    } catch (error) {
+      if (method === "session/prompt" && typeof params?.sessionId === "string") {
+        const msg = error instanceof Error ? error.message : String(error);
+        this.callback(() => this.options.onPromptFailed?.(params.sessionId as string, msg));
+      }
+      throw error;
+    }
     if (!response.error) {
       if (method === "session/new" || method === "session/resume" || method === "session/load") {
         const sessionId = record(response.result)?.sessionId ?? params?.sessionId;
@@ -759,6 +770,9 @@ export class AcpHub {
           : "end_turn";
         this.callback(() => this.options.onPromptFinished?.(params.sessionId as string, stopReason));
       }
+    } else if (method === "session/prompt" && typeof params?.sessionId === "string") {
+      const msg = typeof response.error.message === "string" ? response.error.message : "Prompt failed";
+      this.callback(() => this.options.onPromptFailed?.(params.sessionId as string, msg));
     }
     return { ...response, id };
   }

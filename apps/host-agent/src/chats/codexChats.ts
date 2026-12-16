@@ -542,10 +542,10 @@ export class CodexChats implements CustomChatBackend {
     ].join("\n");
   }
 
-  async options(): Promise<{ configOptions?: unknown[]; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
+  async options(forceQuota = false): Promise<{ configOptions?: unknown[]; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
     await this.server.start();
     await this.ensureCatalog();
-    const quota = await this.refreshQuota();
+    const quota = await this.refreshQuota(forceQuota);
     return { configOptions: this.optionsFor(), ...(quota ? { quota } : {}) };
   }
 

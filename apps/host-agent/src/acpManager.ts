@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { AcpChannel, AcpHub, HubOptions, HubState, Logger } from "@agentdeck/acp-bridge";
-import type { AgentStatus, TunnelFrame } from "@agentdeck/protocol";
+import type { AgentQuotaInfo, AgentStatus, TunnelFrame } from "@agentdeck/protocol";
 import type { Agent } from "./agentRegistry.ts";
 import { loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "./config.ts";
 import { dshAcpArgs, dshBaseArgs, dshEnvironment } from "./dshAgent.ts";
@@ -10,6 +10,9 @@ import { receiveChatFrame } from "./chats/chatService.ts";
 import { ClaudeChats } from "./chats/claudeChats.ts";
 import { CodexChats } from "./chats/codexChats.ts";
 import { DshChats } from "./chats/dshChats.ts";
+import type { AutoContinueManager } from "./chats/autoContinue.ts";
+import { OpencodeChats } from "./chats/opencodeChats.ts";
+import { MultiToolChats } from "./chats/multitoolChats.ts";
 import { asArray, asRecord, asText, type ChatProvider, type CustomChatBackend } from "./chats/types.ts";
 import { HostError, validateCwd } from "./util.ts";
 
@@ -58,6 +61,11 @@ export class AcpManager {
   private dshIdleTimer?: NodeJS.Timeout;
   private codexIdleTimer?: NodeJS.Timeout;
   private closing = false;
+  private autoContinue?: AutoContinueManager;
+  private readonly busySessions = new Set<string>();
+  private readonly busyAt = new Map<string, number>();
+  private readonly streamedText = new Map<string, string>();
+  private readonly sessionCwds = new Map<string, string>();
 
   constructor(
     private readonly home: string,
@@ -73,9 +81,142 @@ export class AcpManager {
     this.workspaces.splice(0, this.workspaces.length, ...workspaces);
   }
 
+  setAutoContinue(manager: AutoContinueManager | undefined): void {
+    this.autoContinue = manager;
+  }
+
+  private sessionKey(agentId: string, sessionId: string): string {
+    return agentId + ":" + sessionId;
+  }
+
+  private recordStream(agentId: string, sessionId: string, update: Record<string, unknown>): void {
+    if (update.sessionUpdate !== "agent_message_chunk") return;
+    const text = asText(asRecord(update.content).text) ?? "";
+    if (text) this.streamedText.set(this.sessionKey(agentId, sessionId), (this.streamedText.get(this.sessionKey(agentId, sessionId)) ?? "") + text);
+  }
+
+  isSessionBusy(agentId: string, sessionId: string): boolean {
+    const key = this.sessionKey(agentId, sessionId);
+    if (!this.busySessions.has(key)) return false;
+    const since = this.busyAt.get(key) ?? 0;
+    if (Date.now() - since > 30 * 60_000) {
+      this.busySessions.delete(key); this.busyAt.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  private async sessionCwd(agent: Agent, sessionId: string): Promise<string | undefined> {
+    const known = this.sessionCwds.get(sessionId);
+    if (known) return known;
+    try {
+      const list = await this.providers.get(agent.info.id)?.list?.();
+      const found = list?.find(chat => chat.id === sessionId)?.cwd;
+      if (found) { this.sessionCwds.set(sessionId, found); return found; }
+    } catch { /* fall through */ }
+    return agent.info.cwd ?? this.workspaces[0];
+  }
+
+  private async finishTurn(agent: Agent, sessionId: string, stopReason: string, errorText?: string): Promise<void> {
+    const id = agent.info.id;
+    const key = this.sessionKey(id, sessionId);
+    const streamedText = this.streamedText.get(key) ?? "";
+    this.streamedText.delete(key);
+    this.busySessions.delete(key);
+    this.busyAt.delete(key);
+    let quota: AgentQuotaInfo | undefined;
+    try { quota = await this.quota(agent, true); } catch { /* quota is optional */ }
+    const cwd = await this.sessionCwd(agent, sessionId);
+    if (cwd) this.sessionCwds.set(sessionId, cwd);
+    try {
+      await this.autoContinue?.onTurnFinished({ agentId: id, sessionId, cwd, stopReason, errorText, streamedText, quota });
+    } catch (error) {
+      this.logger?.warn("autoContinue onTurnFinished failed", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async quota(agent: Agent, force = false): Promise<AgentQuotaInfo | undefined> {
+    const id = agent.info.id;
+    try {
+      if (id === "codex" || id === "claude" || id === "multitool") {
+        const opts = await this.customBackend(agent).options?.(force);
+        return opts?.quota;
+      }
+      return (await this.providers.get(id)?.options?.(force))?.quota;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async runResumePrompt(agent: Agent, sessionId: string, cwd: string | undefined, promptText: string): Promise<void> {
+    const id = agent.info.id;
+    const key = this.sessionKey(id, sessionId);
+    this.busySessions.add(key);
+    this.busyAt.set(key, Date.now());
+    this.streamedText.delete(key);
+    if (cwd) this.sessionCwds.set(sessionId, cwd);
+    if (id === "codex" || id === "claude" || id === "multitool") {
+      await this.customBackend(agent).prompt(sessionId, [{ type: "text", text: promptText }]);
+      return;
+    }
+    const hub = await this.hub(agent);
+    const targetCwd = cwd ?? agent.info.cwd ?? this.workspaces[0];
+    if (!hub.isSessionActive(sessionId) && targetCwd) {
+      try { await hub.loadSession(sessionId, targetCwd); } catch (error) { this.logger?.warn("Could not load session before auto-continue", error instanceof Error ? error.message : String(error)); }
+    }
+    await hub.request("session/prompt", { sessionId, prompt: [{ type: "text", text: promptText }] });
+  }
+
+  publishQuota(agentId: string, sessionId: string | undefined, quota: AgentQuotaInfo): void {
+    const data = JSON.stringify({
+      jsonrpc: "2.0", method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "quota_update", quota } },
+    });
+    for (const binding of this.channels.values()) {
+      if (binding.agentId !== agentId) continue;
+      if (sessionId && binding.ready) binding.channel?.json(data);
+    }
+  }
+
+  publishUserMessage(agentId: string, sessionId: string, promptText: string): void {
+    const data = JSON.stringify({
+      jsonrpc: "2.0", method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: promptText } } },
+    });
+    for (const binding of this.channels.values()) {
+      if (binding.agentId === agentId && binding.ready) binding.channel?.json(data);
+    }
+  }
+
+  private async handleAutoContinueRpc(binding: Binding, message: Record<string, unknown>): Promise<void> {
+    const id = message.id;
+    const params = asRecord(message.params);
+    const sessionId = asText(params.sessionId);
+    try {
+      if (!this.autoContinue) throw new HostError("not-found", "Auto-continue is unavailable");
+      if (params.action === "cancel") {
+        if (!sessionId) throw new HostError("bad-request", "sessionId is required");
+        await this.autoContinue.cancelEntry(binding.agentId, sessionId);
+      } else if (params.action === "resume") {
+        if (!sessionId) throw new HostError("bad-request", "sessionId is required");
+        void this.autoContinue.resumeNow(binding.agentId, sessionId, asText(params.cwd)).catch((error: unknown) => {
+          this.logger?.warn("Could not resume auto-continue manually", error instanceof Error ? error.message : String(error));
+        });
+      } else if (typeof params.enabled === "boolean") {
+        await this.autoContinue.setEnabled(binding.agentId, params.enabled);
+      } else {
+        throw new HostError("bad-request", "Expected enabled, cancel or resume");
+      }
+      binding.channel?.json(JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true, enabled: this.autoContinue.isEnabled(binding.agentId) } }));
+    } catch (error) {
+      const code = error instanceof HostError && error.code === "bad-request" ? -32602 : -32000;
+      binding.channel?.json(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message: error instanceof Error ? error.message : String(error) } }));
+    }
+  }
+
   async open(agent: Agent, channelId: string, send: (frame: TunnelFrame) => void): Promise<void> {
     if (this.closing) throw new HostError("host-offline", "Host is shutting down");
-    const usesBackend = (agent.info.id === "codex" || agent.info.id === "claude") && agent.info.capabilities.chat === true;
+    const usesBackend = (agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool") && agent.info.capabilities.chat === true;
     if (!usesBackend && agent.info.kind !== "acp") throw new HostError("bad-request", "Agent does not support ACP");
     if (this.channels.has(channelId)) throw new HostError("conflict", "ACP channel already exists");
     const binding: Binding = { agentId: agent.info.id, pending: [], ready: false };
@@ -163,6 +304,20 @@ export class AcpManager {
             }
             binding.provider = agyProvider;
           }
+          if (agent.info.id === "opencode") {
+            const prefs = loadAgentPrefs(this.home).opencode;
+            const defaultMode = prefs?.autoApproveAll ? "full" : normalizePermissionMode(prefs?.permissionMode, "ask_major");
+            hub.setDefaultPermissionMode?.(defaultMode);
+            let ocProvider = this.providers.get("opencode") as OpencodeChats | undefined;
+            if (!ocProvider) {
+              ocProvider = new OpencodeChats(hub, {
+                deckHome: this.home,
+                syntheticOptions: true,
+              });
+              this.providers.set("opencode", ocProvider);
+            }
+            binding.provider = ocProvider;
+          }
         }
         try {
           await hub.attach(channel);
@@ -197,6 +352,38 @@ export class AcpManager {
     const binding = this.channels.get(channelId);
     if (!binding?.ready || !binding.channel) return;
 
+    let rpc: Record<string, unknown> | undefined;
+    try { rpc = asRecord(JSON.parse(line)); } catch { /* malformed frame is handled below */ }
+    if (rpc?.method === "x/chats/auto_continue" && rpc.id !== undefined) {
+      await this.handleAutoContinueRpc(binding, rpc);
+      return;
+    }
+    if (rpc?.method === "x/chats/options" && rpc.id !== undefined && this.autoContinue && binding.provider?.options) {
+      const params = asRecord(rpc.params);
+      try {
+        const result: Record<string, unknown> = { ...asRecord(await binding.provider.options(true)) };
+        const decorated = this.autoContinue.decorateQuota(binding.agentId, asText(params.sessionId), result.quota as AgentQuotaInfo | undefined, true);
+        if (decorated) result.quota = decorated;
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+      } catch (error) {
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } }));
+      }
+      return;
+    }
+    if (rpc?.method === "session/prompt" && rpc.id !== undefined) {
+      const sid = asText(asRecord(rpc.params).sessionId);
+      if (sid) {
+        const key = this.sessionKey(binding.agentId, sid);
+        this.busySessions.add(key);
+        this.busyAt.set(key, Date.now());
+        this.streamedText.delete(key);
+        this.autoContinue?.onUserPrompt(binding.agentId, sid, this.sessionCwds.get(sid));
+      }
+    } else if (rpc?.method === "session/cancel") {
+      const sid = asText(asRecord(rpc.params).sessionId);
+      if (sid) this.autoContinue?.onUserCancel(binding.agentId, sid);
+    }
+
     let forwardLine = line;
     if (binding.provider?.promptPrefix) {
       try {
@@ -227,6 +414,8 @@ export class AcpManager {
           prefs.dsh = { ...prefs.dsh, autoApproveAll: enabled, permissionMode: mode };
         } else if (binding.agentId === "antigravity") {
           prefs.antigravity = { ...prefs.antigravity, autoApproveAll: enabled, permissionMode: mode };
+        } else if (binding.agentId === "opencode") {
+          prefs.opencode = { ...prefs.opencode, autoApproveAll: enabled, permissionMode: mode };
         }
         saveAgentPrefs(prefs, this.home);
       },
@@ -237,6 +426,8 @@ export class AcpManager {
           prefs.dsh = { ...prefs.dsh, permissionMode: mode, autoApproveAll: mode === "full" };
         } else if (binding.agentId === "antigravity") {
           prefs.antigravity = { ...prefs.antigravity, permissionMode: mode, autoApproveAll: mode === "full" };
+        } else if (binding.agentId === "opencode") {
+          prefs.opencode = { ...prefs.opencode, permissionMode: mode, autoApproveAll: mode === "full" };
         }
         saveAgentPrefs(prefs, this.home);
       },
@@ -300,7 +491,7 @@ export class AcpManager {
   }
 
   async start(agent: Agent): Promise<void> {
-    if ((agent.info.id === "codex" || agent.info.id === "claude") && agent.info.capabilities.chat === true) {
+    if ((agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool") && agent.info.capabilities.chat === true) {
       await this.customBackend(agent).initialize();
       return;
     }
@@ -357,6 +548,7 @@ export class AcpManager {
     if (existing) return existing;
 
     const emitUpdate = (backendRef: () => CustomChatBackend) => (sessionId: string, update: Record<string, unknown>) => {
+      this.recordStream(id, sessionId, update);
       const data = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
       for (const binding of this.channels.values()) {
         if (binding.backend === backendRef()) binding.channel?.json(data);
@@ -364,7 +556,26 @@ export class AcpManager {
     };
 
     let backend!: CustomChatBackend;
-    if (id === "claude") {
+    if (id === "multitool") {
+      backend = new MultiToolChats({
+        executable: agent.command,
+        deckHome: this.home,
+        workspaces: this.workspaces,
+        logger: this.logger,
+        validateCwd: cwd => validateCwd(cwd, this.workspaces),
+        prefs: loadAgentPrefs(this.home).multitool,
+        onTurnFinished: (sessionId, stopReason) => {
+          this.onNotification?.({
+            agentId: id,
+            agentName: agent.info.name,
+            kind: stopReason === "error" ? "error" : "done",
+            sessionId,
+            title: stopReason === "error" ? agent.info.name + ": ошибка" : agent.info.name + ": ответ готов",
+          });
+          void this.finishTurn(agent, sessionId, stopReason);
+        },
+      }, emitUpdate(() => backend));
+    } else if (id === "claude") {
       backend = new ClaudeChats({
         command: agent.command,
         cwd: agent.info.cwd,
@@ -381,6 +592,7 @@ export class AcpManager {
             sessionId,
             title: stopReason === "error" ? `${agent.info.name}: ошибка` : `${agent.info.name}: ответ готов`,
           });
+          void this.finishTurn(agent, sessionId, stopReason);
         },
       }, emitUpdate(() => backend));
     } else {
@@ -424,6 +636,7 @@ export class AcpManager {
             sessionId,
             title: stopReason === "error" ? `${agent.info.name}: ошибка` : `${agent.info.name}: ответ готов`,
           });
+          void this.finishTurn(agent, sessionId, stopReason);
         },
       }, emitUpdate(() => backend));
     }
@@ -447,6 +660,7 @@ export class AcpManager {
       logger: this.logger,
       validateCwd: async cwd => { await validateCwd(cwd, this.workspaces); },
       transformPrompt: async blocks => (await stageAttachments(this.home, blocks, "acp-image")).blocks,
+      onUpdate: (sessionId, update) => { this.recordStream(id, sessionId, update); },
       onPermission: (sessionId, request) => {
         const title = asText(asRecord(asRecord(request.params).toolCall).title) ?? "Требуется разрешение";
         this.onNotification?.({
@@ -466,6 +680,17 @@ export class AcpManager {
           sessionId,
           title: stopReason === "error" ? `${agent.info.name}: ошибка` : `${agent.info.name}: ответ готов`,
         });
+        void this.finishTurn(agent, sessionId, stopReason);
+      },
+      onPromptFailed: (sessionId, errorMessage) => {
+        this.onNotification?.({
+          agentId: id,
+          agentName: agent.info.name,
+          kind: "error",
+          sessionId,
+          title: `${agent.info.name}: ошибка`,
+        });
+        void this.finishTurn(agent, sessionId, "error", errorMessage);
       },
       onState: state => this.status(id, statuses[state], state === "error" ? "ACP process failed" : undefined),
     })).catch(() => {

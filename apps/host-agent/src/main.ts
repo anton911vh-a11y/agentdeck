@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type CmdFrame, type HostInfo, type TunnelFrame } from "@agentdeck/protocol";
 import { AcpManager } from "./acpManager.ts";
+import { AutoContinueManager } from "./chats/autoContinue.ts";
 import { AgentRegistry } from "./agentRegistry.ts";
 import { bootstrapAntigravity } from "./antigravityAgent.ts";
 import { cli, daemonStatusPath, isAlive, PLATFORM } from "./cli.ts";
@@ -59,6 +60,25 @@ async function run(config: HostConfig, home: string): Promise<void> {
       (id, running, failed) => registry.status(id, running ? "running" : failed ? "error" : "stopped",
         failed && !running ? "Task process failed" : null),
       () => logger.error("Could not load or save task history"));
+    const autoContinue = new AutoContinueManager(home, {
+      refreshQuota: async (agentId, force) => {
+        try { return await acp.quota(registry.get(agentId), force); } catch { return undefined; }
+      },
+      runResumePrompt: async (agentId, sessionId, cwd, promptText) => {
+        await acp.runResumePrompt(registry.get(agentId), sessionId, cwd, promptText);
+      },
+      isSessionBusy: (agentId, sessionId) => acp.isSessionBusy(agentId, sessionId),
+      onQuotaChanged: (agentId, sessionId, quota) => acp.publishQuota(agentId, sessionId, quota),
+      onResumingMessage: (agentId, sessionId, promptText) => acp.publishUserMessage(agentId, sessionId, promptText),
+      onNotify: event => {
+        let agentName = event.agentId;
+        try { agentName = registry.get(event.agentId).info.name; } catch { /* removed agent */ }
+        emit("agent.notification", { ...event, agentName });
+      },
+      logger: { warn: (message, detail) => logger.warn(message, detail) },
+    });
+    acp.setAutoContinue(autoContinue);
+    autoContinue.restore();
     const allowedUiPorts = new Set<number>();
     const tunnel = new Tunnel(config, {
       info,
@@ -259,6 +279,7 @@ async function run(config: HostConfig, home: string): Promise<void> {
     } finally {
       clearInterval(check);
       tunnel.stop();
+      autoContinue.shutdown();
       await Promise.allSettled([dsh.shutdown(), acp.shutdown(), exec.shutdown(), ...queued.values()]);
     }
   } finally {

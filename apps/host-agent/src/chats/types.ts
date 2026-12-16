@@ -23,7 +23,7 @@ export interface ChatProvider {
   fork?(chatId: string): Promise<ChatOpenResult>;
   branch?(request: ChatBranchRequest): Promise<ChatOpenResult>;
   takeover?(chatId: string): Promise<ChatOpenResult>;
-  options?(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }>;
+  options?(forceQuota?: boolean): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }>;
   setConfigOption?(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] }>;
   setSyntheticOption?(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] } | undefined>;
   setPermissionMode?(sessionId: string | undefined, mode: PermissionMode, all?: boolean): Promise<void> | void;

@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { discoverAntigravity, supportsRemoteControl } from "./antigravityAgent.ts";
 import { discoverDsh, dshAcpArgs, dshBaseArgs, dshEnvironment } from "./dshAgent.ts";
+import { discoverOpencode } from "./opencodeAgent.ts";
+import { discoverMultiTool } from "./multitoolAgent.ts";
 import { loadConfig, saveConfig, type HostConfig, type StoredAgent } from "./config.ts";
 import { findExecutable, HostError, optionalString, probe, record, string, validateCwd, versionFrom } from "./util.ts";
 
@@ -18,7 +20,6 @@ const execDefaults = [
   ["codex", "Codex", ["exec", "--json", "--skip-git-repo-check", "{prompt}"]],
   ["claude", "Claude", ["-p", "--output-format", "stream-json", "--verbose", "{prompt}"]],
   ["gemini", "Gemini", ["-p", "{prompt}"]],
-  ["opencode", "OpenCode", ["run", "{prompt}"]],
 ] as const;
 
 function extraDirsFor(id: string): string[] {
@@ -34,6 +35,8 @@ export async function discoverAgents(): Promise<Agent[]> {
   const candidates = [
     { id: "dsh", name: "DeepSeek Harness", kind: "acp", command: discoverDsh(), args: ["--profile", "acp"] },
     { id: "antigravity", name: "Antigravity", kind: "acp", command: discoverAntigravity(), args: ["acp"] },
+    { id: "opencode", name: "OpenCode", kind: "acp", command: discoverOpencode(), args: ["acp"] },
+    { id: "multitool", name: "MultiTool", kind: "exec" as const, command: discoverMultiTool(), args: [] },
     ...execDefaults.map(([id, name, args]) => ({
       id, name, kind: "exec" as const,
       command: findExecutable(id, extraDirsFor(id)),
@@ -46,18 +49,18 @@ export async function discoverAgents(): Promise<Agent[]> {
     const env = candidate.id === "dsh" ? dshEnvironment(command) : undefined;
     const versionArgs = candidate.id === "dsh" ? [...dshBaseArgs(command), "--version"] : ["--version"];
     const [version, remoteControl] = await Promise.all([
-      probe(command, versionArgs, env).then(versionFrom),
+      candidate.id === "multitool" ? undefined : probe(command, versionArgs, env).then(versionFrom),
       candidate.id === "antigravity" ? supportsRemoteControl(command) : undefined,
     ]);
     const args = candidate.id === "dsh" ? [...dshBaseArgs(command), ...(await dshAcpArgs(command))] : [...candidate.args];
-    const supportsChat = candidate.kind === "acp" || candidate.id === "codex" || candidate.id === "claude";
+    const supportsChat = candidate.kind === "acp" || candidate.id === "codex" || candidate.id === "claude" || candidate.id === "multitool";
     const agent: Agent = {
       info: {
         id: candidate.id, name: candidate.name, kind: candidate.kind, status: "stopped",
         builtin: true, version, capabilities: {
           acp: candidate.kind === "acp", webUi: candidate.kind === "acp", remoteControl,
           chat: supportsChat || undefined,
-          exec: candidate.kind === "exec" || undefined,
+          exec: candidate.kind === "exec" && candidate.id !== "multitool" || undefined,
         },
         command, args,
       },
@@ -238,8 +241,8 @@ export class AgentRegistry {
         capabilities: {
           acp: kind === "acp", webUi: builtin && kind === "acp" && (id === "dsh" || id === "antigravity"),
           remoteControl: original?.info.capabilities.remoteControl,
-          chat: (builtin && (kind === "acp" && (id === "dsh" || id === "antigravity") || kind === "exec" && (id === "codex" || id === "claude"))) || undefined,
-          exec: kind === "exec" || undefined,
+          chat: (builtin && (kind === "acp" && (id === "dsh" || id === "antigravity" || id === "opencode") || kind === "exec" && (id === "codex" || id === "claude" || id === "multitool"))) || undefined,
+          exec: kind === "exec" && id !== "multitool" || undefined,
         },
       },
       command: command ?? definition.command, args, env, enabled: enabled && !!command,

@@ -45,6 +45,8 @@ private enum class DeckAppSource(val id: String, val title: String, val icon: In
     Antigravity("antigravity", "Antigravity", R.drawable.ic_antigravity, Color(0xFFD0BAF8)),
     Codex("codex", "Codex", R.drawable.ic_codex, Color(0xFFC9CBD6)),
     Claude("claude", "Claude Code", R.drawable.ic_claude, Color(0xFFE5A473)),
+    OpenCode("opencode", "OpenCode", R.drawable.ic_opencode, Color(0xFF7AC6E8)),
+    MultiTool("multitool", "MultiTool", R.drawable.ic_multitool, Color(0xFFE3C46B)),
 }
 
 internal val ChatAgent.appName: String

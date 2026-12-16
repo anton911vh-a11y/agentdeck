@@ -534,6 +534,32 @@ private fun ChatRoomScreen(
                     }
                 }
             }
+            if (activeQuota?.warning == true && activeQuota.exhausted != true) {
+                Surface(color = Color(0xFF352A15), shape = DeckCardShape, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Лимит скоро закончится", style = MaterialTheme.typography.titleSmall, color = Color(0xFFFCD34D), fontWeight = FontWeight.SemiBold)
+                        Text(activeQuota.warningMessage ?: "Лимит использования почти исчерпан.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            activeQuota?.autoContinue?.let { auto ->
+                if (auto.scheduledAt != null || auto.status == "resuming") {
+                    Surface(color = Color(0xFF1B2438), shape = DeckCardShape, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (auto.status == "resuming") "Автопродолжение выполняется…" else "Автопродолжение запланировано", style = MaterialTheme.typography.titleSmall, color = Color(0xFF93C5FD), fontWeight = FontWeight.SemiBold)
+                            val whenText = formatQuotaReset(auto.scheduledAt)
+                            if (auto.status != "resuming") {
+                                Text(listOfNotNull(auto.reason, whenText?.let { "Продолжу $it" }).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (auto.attempts != null) SecondaryText("Попытка " + auto.attempts)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (auto.status != "resuming") TextButton(onClick = vm::resumeAutoContinueNow) { Text("Продолжить сейчас") }
+                                TextButton(onClick = vm::cancelAutoContinue) { Text("Отменить автопродолжение") }
+                            }
+                        }
+                    }
+                }
+            }
             val hideDuplicateLimitError = activeQuota?.exhausted == true && state.error?.contains("лимит", ignoreCase = true) == true
             if (!hideDuplicateLimitError) {
                 ErrorText(state.error)
@@ -901,6 +927,43 @@ private fun ModelAndOptionsSheet(
                                 )
                                 formatQuotaReset(w.resetsAt)?.let { reset ->
                                     SecondaryText("Обновится $reset")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            state.quota?.let { quota ->
+                val auto = quota.autoContinue
+                if (quota.warning == true || auto != null) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Автопродолжение при лимите", style = MaterialTheme.typography.titleSmall)
+                                    SecondaryText("Продолжить задачу после обновления лимита")
+                                }
+                                Switch(
+                                    checked = auto?.enabled ?: true,
+                                    onCheckedChange = { vm.setAutoContinue(it) },
+                                    enabled = state.online && !state.busy && !room.readOnly,
+                                )
+                            }
+                            quota.warningMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                                Text(message, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFCD34D))
+                            }
+                            auto?.let { item ->
+                                if (item.scheduledAt != null || item.status == "resuming") {
+                                    val whenText = formatQuotaReset(item.scheduledAt)
+                                    SecondaryText(
+                                        if (item.status == "resuming") "Продолжаю задачу…"
+                                        else listOfNotNull(item.reason, whenText?.let { "Продолжу $it" }).joinToString(" · "),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (item.status != "resuming") TextButton(onClick = vm::resumeAutoContinueNow) { Text("Продолжить сейчас") }
+                                        TextButton(onClick = vm::cancelAutoContinue) { Text("Отменить") }
+                                    }
                                 }
                             }
                         }

@@ -12,7 +12,9 @@ import { stageAttachments } from "../src/chats/attachments.ts";
 import { ClaudeChats, parseClaudeLines } from "../src/chats/claudeChats.ts";
 import { CodexChats } from "../src/chats/codexChats.ts";
 import { DshChats, parseDshCredentialsGrant, parseDshLog, parseDshUserSummary } from "../src/chats/dshChats.ts";
+import { OpencodeChats } from "../src/chats/opencodeChats.ts";
 import { buildDshOverlayPatch, parseDesktopDshCatalog } from "../src/dshAgent.ts";
+import { versionFrom } from "../src/util.ts";
 
 let home: string;
 beforeEach(async () => {
@@ -607,4 +609,62 @@ it("preserves DSH model selection when session/resume omits models and supports 
   const afterPerm = await dsh.setSyntheticOption("empty-resume", "permission_mode", "project");
   expect(setPermMock).toHaveBeenCalledWith("empty-resume", "project");
   expect((afterPerm?.configOptions as any[])?.some(o => o.id === "model")).toBe(true);
+});
+
+it("maps OpenCode ACP sessions, history, models, permission mode, branch and fork", async () => {
+  const cwd = "/workspace/project";
+  const updates: AcpSessionUpdateParams[] = [
+    { sessionId: "oc1", update: { sessionUpdate: "user_message_chunk", content: text("Привет") } },
+    { sessionId: "oc1", update: { sessionUpdate: "agent_thought_chunk", content: text("Думаю") } },
+    { sessionId: "oc1", update: { sessionUpdate: "agent_message_chunk", content: text("Готово") } },
+  ];
+  const configOptions = [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: "opencode/deepseek", options: [{ value: "opencode/deepseek", name: "DeepSeek" }] },
+    { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }] },
+    { id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: "build", options: [{ value: "build", name: "Build" }, { value: "plan", name: "Plan" }] },
+  ];
+  const ocHub = {
+    request: vi.fn(async (method: string, params: any = {}) => {
+      if (method === "session/list") return { sessions: [
+        { sessionId: "oc1", cwd, title: "OpenCode chat", updatedAt: "2026-12-16T10:00:00Z" },
+        { sessionId: "oc-temp", cwd: join(tmpdir(), "agentdeck-temp"), title: "temp", updatedAt: "2026-12-16T11:00:00Z" },
+      ] };
+      if (method === "session/new") return { sessionId: "oc-new", configOptions };
+      if (method === "session/fork") return { sessionId: "oc-fork", configOptions };
+      if (method === "session/set_config_option") return { configOptions: configOptions.map(o => o.id === "mode" ? { ...o, currentValue: params.value } : o) };
+      return {};
+    }),
+    loadSession: vi.fn(async (id: string) => ({ result: { configOptions }, updates: id === "oc-fork" ? [] : updates })),
+    setSessionPermissionMode: vi.fn(),
+    setDefaultPermissionMode: vi.fn(),
+    getSessionPermissionMode: vi.fn(() => "ask_major" as const),
+  };
+  const oc = new OpencodeChats(ocHub as any, { deckHome: home, syntheticOptions: true });
+  expect(await oc.list()).toMatchObject([{ id: "oc1", cwd, title: "OpenCode chat", source: "opencode", agentId: "opencode" }]);
+  const opened = await oc.open("oc1");
+  expect(ocHub.loadSession).toHaveBeenCalledWith("oc1", cwd);
+  expect(opened).toMatchObject({
+    sessionId: "oc1", title: "OpenCode chat", permissionMode: "ask_major",
+    messages: [{ role: "user", text: "Привет" }, { role: "assistant", text: "Готово", thinking: "Думаю" }],
+  });
+  expect((opened.configOptions as any[]).find(o => o.id === "permission_mode")?.options.map((o: any) => o.value))
+    .toEqual(["plan", "ask_all", "ask_major", "project", "full"]);
+  expect((opened.configOptions as any[]).find(o => o.id === "mode")?.currentValue).toBe("build");
+
+  const afterPerm = await oc.setSyntheticOption("oc1", "permission_mode", "plan");
+  expect(ocHub.request).toHaveBeenCalledWith("session/set_config_option", { sessionId: "oc1", configId: "mode", value: "plan" });
+  expect((afterPerm?.configOptions as any[]).find(o => o.id === "permission_mode")?.currentValue).toBe("plan");
+  expect(oc.promptPrefix("oc1")).toContain("Режим плана");
+  expect(ocHub.setSessionPermissionMode).toHaveBeenCalledWith("oc1", "plan");
+
+  const created = await oc.new({ cwd });
+  expect(created).toMatchObject({ sessionId: "oc-new", cwd });
+  expect((created.configOptions as any[]).find(o => o.id === "permission_mode")).toBeTruthy();
+  const branched = await oc.branch({ chatId: "oc1", messageText: "Привет", quote: "Привет" });
+  expect(branched).toMatchObject({ sessionId: "oc-new", forkedFrom: "oc1", seedQuote: "Привет" });
+  expect(oc.promptPrefix("oc-new")).toContain("Привет");
+  const forked = await oc.fork("oc1");
+  expect(ocHub.request).toHaveBeenCalledWith("session/fork", { sessionId: "oc1", cwd, mcpServers: [] });
+  expect(forked).toMatchObject({ sessionId: "oc-fork", forkedFrom: "oc1" });
+  expect(versionFrom("opencode v2.5.1")).toBe("2.5.1");
 });

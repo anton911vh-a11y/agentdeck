@@ -714,11 +714,11 @@ export class DshChats implements ChatProvider {
     return this.latestQuota;
   }
 
-  async options(): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
+  async options(forceQuota = false): Promise<{ configOptions?: unknown[]; models?: unknown; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
     const [hydrated, subagentSettings, quota] = await Promise.all([
       this.ensureModelOptions(this.latestOptions),
       this.getSubagentSettings(),
-      this.refreshQuota(),
+      this.refreshQuota(forceQuota),
     ]);
     const merged = this.mergeOptions(undefined, hydrated, true);
     return { ...merged, subagentSettings, ...(quota ? { quota } : {}) };

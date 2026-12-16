@@ -628,6 +628,47 @@ internal class ChatsViewModel(
         setPermissionMode(if (enabled) "full" else "ask_all")
     }
 
+    fun setAutoContinue(enabled: Boolean) {
+        val active = readyLink() ?: return
+        val room = mutable.value.room ?: return
+        val id = room.sessionId ?: return
+        act(active) {
+            active.peer.request("x/chats/auto_continue", buildJsonObject {
+                put("enabled", enabled)
+                put("sessionId", id)
+                put("cwd", room.cwd)
+            })
+            loadOptionsSilently(active)
+        }
+    }
+
+    fun cancelAutoContinue() {
+        val active = readyLink() ?: return
+        val room = mutable.value.room ?: return
+        val id = room.sessionId ?: return
+        act(active) {
+            active.peer.request("x/chats/auto_continue", buildJsonObject {
+                put("action", "cancel")
+                put("sessionId", id)
+            })
+            loadOptionsSilently(active)
+        }
+    }
+
+    fun resumeAutoContinueNow() {
+        val active = readyLink() ?: return
+        val room = mutable.value.room ?: return
+        val id = room.sessionId ?: return
+        act(active) {
+            active.peer.request("x/chats/auto_continue", buildJsonObject {
+                put("action", "resume")
+                put("sessionId", id)
+                put("cwd", room.cwd)
+            }, timeout = 120_000)
+            loadOptionsSilently(active)
+        }
+    }
+
     fun updateSubagents(enabled: Boolean, allowedModels: List<SubagentModelRef>) {
         val active = readyLink() ?: return
         act(active) {
