@@ -56,7 +56,7 @@ agentdeck://pair?relay=https%3A%2F%2Frelay.example.com%3A8444&code=7K4M-9Q2P&nam
 
 | ОС | Формат | Особенности |
 | --- | --- | --- |
-| macOS | `AgentDeck-Host-<version>-mac-arm64.dmg`, `...-mac-x64.dmg`, zip | Универсальный набор для Apple Silicon и Intel. Сборка без подписи и нотаризации: при первом запуске macOS может попросить «Открыть» через контекстное меню (ПКМ → Открыть) или `xattr -dr com.apple.quarantine "/Applications/AgentDeck Host.app"`. Для подписи передайте `CSC_LINK`/`CSC_KEY_PASSWORD` и `APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD`/`APPLE_TEAM_ID`. |
+| macOS | `AgentDeck-Host-<version>-mac-arm64.dmg`, `...-mac-x64.dmg`, zip | Универсальный набор для Apple Silicon и Intel (`AgentDeck Host.app`). Сборка подписывается ad-hoc через `scripts/after-pack.cjs`, но не нотаризуется: при первом запуске macOS может попросить «Открыть» через контекстное меню (ПКМ → Открыть) или `xattr -dr com.apple.quarantine "/Applications/AgentDeck Host.app"`. Для полноценной подписи и нотаризации передайте `CSC_LINK`/`CSC_KEY_PASSWORD` и `APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD`/`APPLE_TEAM_ID`. |
 | Windows | `AgentDeck-Host-Setup-<version>-x64.exe` (NSIS) | Установка в пользовательский каталог, выбор папки установки, ярлыки, автозапуск, без прав администратора. Неподписанный exe может вызвать SmartScreen («Подробнее → Выполнить в любом случае»). |
 | Linux | `AgentDeck-Host-<version>-*.AppImage`, `AgentDeck-Host-<version>-*.deb` | AppImage: `chmod +x` и запуск. deb: `sudo apt install ./AgentDeck-Host-<version>-*.deb` (подтянет зависимости Electron). |
 

@@ -1,7 +1,7 @@
 appId: com.agentdeck.host
 productName: AgentDeck Host
-executableName: agentdeck-host
 copyright: Copyright © AgentDeck
+afterPack: scripts/after-pack.cjs
 directories:
   output: release
   buildResources: build
@@ -49,6 +49,7 @@ nsis:
   artifactName: AgentDeck-Host-Setup-${version}-${arch}.${ext}
 linux:
   icon: build/icon.png
+  executableName: agentdeck-host
   category: Development
   maintainer: AgentDeck
   synopsis: AgentDeck Host — удалённое управление AI-агентами
