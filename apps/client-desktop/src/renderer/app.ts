@@ -308,6 +308,15 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "toggle-auto":
       await Chat.toggleAuto();
       break;
+    case "auto-continue-toggle":
+      await Chat.setAutoContinue(dataset.enabled === "1");
+      break;
+    case "auto-continue-now":
+      await Chat.resumeAutoContinue();
+      break;
+    case "auto-continue-cancel":
+      await Chat.cancelAutoContinue();
+      break;
     case "quote-msg":
       Chat.quoteMessage(Number(dataset.idx));
       break;

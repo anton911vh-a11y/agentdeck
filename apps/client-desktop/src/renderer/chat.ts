@@ -479,6 +479,46 @@ export async function toggleAuto(): Promise<void> {
   hooks.render();
 }
 
+async function refreshQuota(): Promise<void> {
+  try {
+    const options = await rpc("x/chats/options", {});
+    if (options?.quota) S.quota = options.quota;
+  } catch { /* non-fatal */ }
+}
+
+export async function setAutoContinue(enabled: boolean): Promise<void> {
+  if (!S.room) return;
+  try {
+    await rpc("x/chats/auto_continue", { enabled, sessionId: S.room.sessionId, cwd: S.room.cwd });
+    await refreshQuota();
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+  hooks.render();
+}
+
+export async function resumeAutoContinue(): Promise<void> {
+  if (!S.room) return;
+  try {
+    await rpc("x/chats/auto_continue", { action: "resume", sessionId: S.room.sessionId, cwd: S.room.cwd });
+    await refreshQuota();
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+  hooks.render();
+}
+
+export async function cancelAutoContinue(): Promise<void> {
+  if (!S.room) return;
+  try {
+    await rpc("x/chats/auto_continue", { action: "cancel", sessionId: S.room.sessionId });
+    await refreshQuota();
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+  hooks.render();
+}
+
 export async function answerPermission(index: number, optionId: string | null): Promise<void> {
   const request = S.approvals[index];
   if (!request) return;

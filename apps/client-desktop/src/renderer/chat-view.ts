@@ -171,6 +171,7 @@ function roomHtml(hostId: string): string {
     </div>
     ${readOnly}
     ${quotaWarning}
+    ${autoContinueHtml()}
     ${approvalsHtml()}
     <div class="chat-messages" id="chat-messages">
       ${S.chatError ? `<div class="error-box">${esc(S.chatError)}</div>` : ""}
@@ -179,6 +180,27 @@ function roomHtml(hostId: string): string {
     </div>
     ${composer}
   </div>`;
+}
+
+function autoContinueHtml(): string {
+  const auto = S.quota?.autoContinue;
+  if (!auto) return "";
+  const when = auto.scheduledAt ? fmtTime(auto.scheduledAt) : "";
+  const status = auto.status === "resuming"
+    ? "Автопродолжение выполняется…"
+    : auto.scheduledAt
+      ? `Автопродолжение запланировано${when ? ` на ${when}` : ""}${auto.reason ? ` · ${auto.reason}` : ""}`
+      : (auto.enabled ? "Автопродолжение при лимите включено" : "Автопродолжение при лимите выключено");
+  const buttons = [
+    `<button class="btn small" type="button" data-action="auto-continue-toggle" data-enabled="${auto.enabled ? "0" : "1"}">${auto.enabled ? "Выключить автопродолжение" : "Включить автопродолжение"}</button>`,
+    ...(auto.scheduledAt && auto.status !== "resuming"
+      ? [`<button class="btn small primary" type="button" data-action="auto-continue-now">Продолжить сейчас</button>`]
+      : []),
+    ...(auto.scheduledAt || auto.status === "resuming"
+      ? [`<button class="btn small" type="button" data-action="auto-continue-cancel">Отменить</button>`]
+      : []),
+  ].join("");
+  return `<div class="chat-notice"><span class="grow">${esc(status)}</span>${buttons}</div>`;
 }
 
 export function renderChatView(): string {
@@ -218,7 +240,7 @@ export function renderChatView(): string {
   const main = !host
     ? '<div class="empty"><b>Выберите компьютер</b>Список компьютеров пуст или не загружен.</div>'
     : !agents.length
-      ? '<div class="empty"><b>Чат недоступен</b>На компьютере «' + esc(host.name) + '» нет агентов с поддержкой чата. Установите DeepSeek Harness, Codex или Claude Code и нажмите «Пересканить» на вкладке «Компьютеры».</div>'
+      ? '<div class="empty"><b>Чат недоступен</b>На компьютере «' + esc(host.name) + '» нет агентов с поддержкой чата. Установите DeepSeek Harness, Antigravity, Codex, Claude Code, OpenCode или MultiTool и нажмите «Пересканить» на вкладке «Компьютеры».</div>'
       : roomHtml(host.id);
   return `<div class="chat-layout">${side}${main}</div>`;
 }
