@@ -63,15 +63,67 @@ adb install -r dist/agentdeck-debug.apk
 
 ## Подключение компьютеров (AgentDeck Host)
 
-В приложении перейдите в *Компьютеры → Добавить компьютер*. Для рабочего компьютера рекомендуется настольное приложение **AgentDeck Host** (macOS, Windows, Linux): оно живёт в системном трее, само находит DeepSeek Harness, Antigravity, Codex, Claude Code и другие харнесы, показывает связку «компьютер → Relay → агенты», умеет автозапуск и не требует установки Node.js.
+Настольное приложение **AgentDeck Host** устанавливается на компьютер с AI-харнесами (macOS, Windows, Linux), работает в системном трее, само находит DeepSeek Harness, Antigravity, Codex, Claude Code, Gemini и OpenCode, показывает связку «компьютер → Relay → агенты» и не требует установки Node.js — Host Agent и рантайм Electron уже встроены.
 
-Установщики публикуются в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest):
+Актуальные установщики публикуются в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest).
 
-- **macOS** — `AgentDeck-Host-*-mac-*.dmg` (Apple Silicon и Intel);
-- **Windows** — `AgentDeck-Host-Setup-*-x64.exe` (NSIS, без прав администратора);
-- **Linux** — `AgentDeck-Host-*.AppImage` или `.deb`.
+### macOS
 
-При первом запуске введите адрес Relay, одноразовый код привязки и имя компьютера — приложение сразу подключит хост и свернётся в трей после закрытия окна. Поддерживается ссылка `agentdeck://pair?relay=...&code=...&name=...` и автозапуск при входе в систему. Подробно об интерфейсе, трее, установщиках и сборке — в [docs/HOST_DESKTOP.md](docs/HOST_DESKTOP.md).
+1. Скачайте `AgentDeck-Host-<версия>-mac-arm64.dmg` для Apple Silicon или `AgentDeck-Host-<версия>-mac-x64.dmg` для Intel.
+2. Откройте DMG и перетащите **AgentDeck Host.app** в «Программы».
+3. Запустите приложение. Сборка подписана ad-hoc и не нотаризована, поэтому при первом запуске Gatekeeper может предупредить о неизвестном разработчике — откройте через **ПКМ → Открыть** или снимите quarantine:
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/AgentDeck Host.app"
+   ```
+
+### Windows
+
+1. Скачайте `AgentDeck-Host-Setup-<версия>-x64.exe`.
+2. Запустите установщик — права администратора не нужны, можно выбрать папку установки.
+3. Установщик создаст ярлыки в меню «Пуск» и на рабочем столе и зарегистрирует автозапуск. Если SmartScreen предупреждает о неизвестном издателе, выберите **«Подробнее → Выполнить в любом случае»**.
+
+### Linux
+
+- **AppImage:** скачайте `AgentDeck-Host-<версия>-x86_64.AppImage`, выдайте право на запуск и откройте:
+  ```bash
+  chmod +x AgentDeck-Host-*.AppImage
+  ./AgentDeck-Host-*.AppImage
+  ```
+- **Debian / Ubuntu (`deb`):**
+  ```bash
+  sudo apt install ./AgentDeck-Host-<версия>-amd64.deb
+  ```
+  После установки приложение появится в меню приложений. В GNOME для значков в трее может потребоваться расширение AppIndicator.
+
+### Первая привязка
+
+1. В приложении AgentDeck на телефоне откройте **Компьютеры → Добавить компьютер** и возьмите адрес Relay и одноразовый код (действует 10 минут).
+2. В AgentDeck Host укажите адрес Relay, код привязки и имя компьютера, затем нажмите **«Подключить компьютер»**.
+3. Приложение найдёт установленные харнесы, отправит запрос привязки, поднимет исходящий WSS-туннель (входящие порты не нужны) и откроет экран **«Обзор»**.
+4. Закройте окно — приложение останется в системном трее и продолжит работать. Чтобы оно запускалось после перезагрузки, включите **Настройки → Запускать при входе в систему**.
+
+Также поддерживается ссылка привязки вида `agentdeck://pair?relay=https%3A%2F%2Frelay.example.com%3A8444&code=7K4M-9Q2P&name=MacBook`: приложение откроет окно с заполненными полями, а если компьютер уже привязан — предложит подтвердить перепривязку.
+
+### Обновление и уже привязанный компьютер
+
+- Установка новой версии поверх старой сохраняет каталог `~/.agentdeck` (`config.json`, разрешённые папки, журнал). Новый код привязки **не нужен**: приложение само подхватит существующую конфигурацию и откроется сразу в «Обзоре».
+- Если раньше хост запускался как системная служба или задача CLI (`agentdeck-host install-service`), остановите и удалите её, чтобы не было двух демонов:
+  ```bash
+  # macOS/Linux, если служба ставилась из репозитория
+  node apps/host-agent/bin/agentdeck-host.mjs uninstall-service
+
+  # macOS вручную
+  launchctl bootout "gui/$(id -u)/com.agentdeck.host" 2>/dev/null || true
+  rm -f ~/Library/LaunchAgents/com.agentdeck.host.plist
+
+  # Linux
+  systemctl --user disable --now agentdeck-host.service
+  # Windows (PowerShell/cmd)
+  schtasks /End /TN AgentDeckHost & schtasks /Delete /TN AgentDeckHost /F
+  ```
+- Код привязки одноразовый и хранится на Relay только в виде хеша — восстановить прежний код нельзя. Если приложение всё же открыло экран «Привязка компьютера», хотя конфигурация раньше была, проверьте, что файл `~/.agentdeck/config.json` на месте и хост не удалён в приложении AgentDeck; для новой привязки создайте новый код в телефоне.
+
+Подробное описание интерфейса, трея, ссылки `agentdeck://`, автозапуска и сборки установщиков — в [docs/HOST_DESKTOP.md](docs/HOST_DESKTOP.md).
 
 ### Headless-установка (сервер / терминал)
 

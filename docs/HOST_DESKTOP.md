@@ -2,6 +2,59 @@
 
 AgentDeck Host — приложение для macOS, Windows и Linux, которое устанавливается на компьютер с AI-харнесами (DeepSeek Harness, Antigravity, Codex, Claude Code и др.) и работает в системном трее. Оно заменяет ручную установку Node.js и запуск CLI-демона: внутри приложения уже есть встроенный Host Agent и Node-рантайм Electron.
 
+## Установка
+
+Актуальные сборки: [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest). Внутри установщика уже есть Host Agent и Node.js-рантайм Electron — отдельно ставить Node.js не нужно.
+
+### macOS
+
+1. Выберите пакет по архитектуре: `AgentDeck-Host-<версия>-mac-arm64.dmg` для Apple Silicon или `AgentDeck-Host-<версия>-mac-x64.dmg` для Intel.
+2. Откройте DMG и перетащите `AgentDeck Host.app` в папку «Программы».
+3. Запустите приложение. Сборка подписывается ad-hoc и не проходит нотаризацию Apple, поэтому Gatekeeper при первом запуске может показать предупреждение. Откройте приложение через ПКМ → «Открыть» либо выполните:
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/AgentDeck Host.app"
+   ```
+4. При необходимости включите автозапуск в настройках приложения — оно будет стартовать свёрнутым в трей.
+
+### Windows
+
+1. Скачайте `AgentDeck-Host-Setup-<версия>-x64.exe`.
+2. Запустите установщик. Права администратора не требуются, установка идёт в профиль пользователя; можно выбрать каталог установки.
+3. Установщик создаёт ярлыки в меню «Пуск» и на рабочем столе. Если SmartScreen предупредит о неизвестном издателе, нажмите «Подробнее → Выполнить в любом случае».
+4. Автозапуск регистрируется установщиком; приложение стартует с аргументом `--background`, сразу в трей.
+
+### Linux
+
+- **AppImage:** скачайте `AgentDeck-Host-<версия>-x86_64.AppImage`, выполните `chmod +x AgentDeck-Host-*.AppImage` и запустите файл.
+- **Debian / Ubuntu:** установите пакет командой `sudo apt install ./AgentDeck-Host-<версия>-amd64.deb`.
+- В GNOME для значков в системном трее может понадобиться расширение AppIndicator. Автозапуск создаёт файл `~/.config/autostart/agentdeck-host.desktop`.
+
+### Первая привязка
+
+- В приложении AgentDeck на телефоне откройте **Компьютеры → Добавить компьютер** и возьмите адрес Relay и одноразовый код (живёт 10 минут).
+- Введите их в окне онбординга вместе с именем компьютера. После привязки приложение покажет экран «Обзор» и останется работать в трее после закрытия окна.
+- Можно открыть приложение по ссылке `agentdeck://pair?relay=...&code=...&name=...` — поля заполнятся автоматически (при уже существующей привязке приложение сначала спросит подтверждение перепривязки).
+
+### Обновление и уже привязанный компьютер
+
+- Обновление поверх старой версии не трогает `~/.agentdeck` (`config.json`, разрешённые папки, журнал). Если компьютер уже привязан, **новый код привязки не нужен**: приложение сразу подхватит конфигурацию и откроется в «Обзоре».
+- Если ранее хост был установлен как фоновая CLI-служба (`agentdeck-host install-service`), её лучше удалить перед переходом на настольное приложение, чтобы два демона не делили `daemon.pid`:
+  ```bash
+  # macOS/Linux, если служба ставилась из репозитория
+  node apps/host-agent/bin/agentdeck-host.mjs uninstall-service
+
+  # macOS вручную
+  launchctl bootout "gui/$(id -u)/com.agentdeck.host" 2>/dev/null || true
+  rm -f ~/Library/LaunchAgents/com.agentdeck.host.plist
+
+  # Linux
+  systemctl --user disable --now agentdeck-host.service
+
+  # Windows (cmd/PowerShell)
+  schtasks /End /TN AgentDeckHost & schtasks /Delete /TN AgentDeckHost /F
+  ```
+- Старый код привязки восстановить нельзя: на Relay он хранится только в виде хеша и действует 10 минут. Если приложение открыло экран привязки при существующем `~/.agentdeck/config.json`, проверьте, что файл на месте, а хост не удалён в приложении AgentDeck. Для новой привязки создайте новый код в телефоне.
+
 ## Как это выглядит для пользователя
 
 1. Пользователь скачивает установщик для своей ОС из GitHub Releases (или получает ссылку `agentdeck://pair?...` из приложения AgentDeck).
@@ -56,9 +109,9 @@ agentdeck://pair?relay=https%3A%2F%2Frelay.example.com%3A8444&code=7K4M-9Q2P&nam
 
 | ОС | Формат | Особенности |
 | --- | --- | --- |
-| macOS | `AgentDeck-Host-<version>-mac-arm64.dmg`, `...-mac-x64.dmg`, zip | Универсальный набор для Apple Silicon и Intel (`AgentDeck Host.app`). Сборка подписывается ad-hoc через `scripts/after-pack.cjs`, но не нотаризуется: при первом запуске macOS может попросить «Открыть» через контекстное меню (ПКМ → Открыть) или `xattr -dr com.apple.quarantine "/Applications/AgentDeck Host.app"`. Для полноценной подписи и нотаризации передайте `CSC_LINK`/`CSC_KEY_PASSWORD` и `APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD`/`APPLE_TEAM_ID`. |
+| macOS | `AgentDeck-Host-<version>-mac-arm64.dmg`, `...-mac-x64.dmg`, zip | Отдельные сборки для Apple Silicon (`arm64`) и Intel (`x64`); приложение называется `AgentDeck Host.app`. Сборка подписывается ad-hoc через `scripts/after-pack.cjs`, но не нотаризуется: при первом запуске macOS может попросить «Открыть» через контекстное меню (ПКМ → Открыть) или `xattr -dr com.apple.quarantine "/Applications/AgentDeck Host.app"`. Для полноценной подписи и нотаризации передайте `CSC_LINK`/`CSC_KEY_PASSWORD` и `APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD`/`APPLE_TEAM_ID`. |
 | Windows | `AgentDeck-Host-Setup-<version>-x64.exe` (NSIS) | Установка в пользовательский каталог, выбор папки установки, ярлыки, автозапуск, без прав администратора. Неподписанный exe может вызвать SmartScreen («Подробнее → Выполнить в любом случае»). |
-| Linux | `AgentDeck-Host-<version>-*.AppImage`, `AgentDeck-Host-<version>-*.deb` | AppImage: `chmod +x` и запуск. deb: `sudo apt install ./AgentDeck-Host-<version>-*.deb` (подтянет зависимости Electron). |
+| Linux | `AgentDeck-Host-<version>-x86_64.AppImage`, `AgentDeck-Host-<version>-amd64.deb` | AppImage: `chmod +x` и запуск. deb: `sudo apt install ./AgentDeck-Host-<version>-amd64.deb` (подтянет зависимости Electron). |
 
 Внутри установщика лежат:
 
