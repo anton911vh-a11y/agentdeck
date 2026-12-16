@@ -1,0 +1,63 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type {
+  AgentDraft, AttachedFile, AuthState, BootstrapData, ClientEvent, DesktopBridge, HealthInfo, HostLogs, HostSummary,
+  LoginInput, PairingInfo, TaskInfo, WorkspaceBrowseResult,
+} from "./shared.ts";
+
+const bridge: DesktopBridge = {
+  bootstrap: () => ipcRenderer.invoke("app:bootstrap") as Promise<BootstrapData>,
+  serverHealth: (origin: string) => ipcRenderer.invoke("server:health", origin) as Promise<HealthInfo>,
+  login: (input: LoginInput) => ipcRenderer.invoke("auth:login", input) as Promise<AuthState>,
+  logout: () => ipcRenderer.invoke("auth:logout") as Promise<AuthState>,
+  switchProfile: (origin: string) => ipcRenderer.invoke("profiles:switch", origin) as Promise<AuthState>,
+  removeProfile: (origin: string) => ipcRenderer.invoke("profiles:remove", origin) as Promise<AuthState>,
+
+  listHosts: () => ipcRenderer.invoke("hosts:list") as Promise<HostSummary[]>,
+  createPairingCode: () => ipcRenderer.invoke("hosts:pairingCode") as Promise<PairingInfo>,
+  renameHost: (hostId: string, name: string) => ipcRenderer.invoke("hosts:rename", hostId, name) as Promise<void>,
+  deleteHost: (hostId: string) => ipcRenderer.invoke("hosts:delete", hostId) as Promise<void>,
+  getWorkspaces: (hostId: string) => ipcRenderer.invoke("hosts:workspaces", hostId) as Promise<string[]>,
+  updateWorkspaces: (hostId: string, allowedWorkspaces: string[]) =>
+    ipcRenderer.invoke("hosts:updateWorkspaces", hostId, allowedWorkspaces) as Promise<string[]>,
+  browseWorkspaces: (hostId: string, path?: string) =>
+    ipcRenderer.invoke("hosts:browseWorkspaces", hostId, path) as Promise<WorkspaceBrowseResult>,
+  getHostLogs: (hostId: string, lines?: number) =>
+    ipcRenderer.invoke("hosts:logs", hostId, lines) as Promise<HostLogs>,
+  rescanAgents: (hostId: string) => ipcRenderer.invoke("hosts:rescan", hostId) as Promise<HostSummary["agents"]>,
+  agentControl: (hostId: string, agentId: string, action: "start" | "stop") =>
+    ipcRenderer.invoke("agents:control", hostId, agentId, action) as Promise<unknown>,
+  addAgent: (hostId: string, draft: AgentDraft) =>
+    ipcRenderer.invoke("agents:add", hostId, draft) as Promise<HostSummary["agents"][number]>,
+  updateAgent: (hostId: string, agentId: string, patch: Partial<AgentDraft> & { enabled?: boolean }) =>
+    ipcRenderer.invoke("agents:update", hostId, agentId, patch) as Promise<HostSummary["agents"][number]>,
+  removeAgent: (hostId: string, agentId: string) =>
+    ipcRenderer.invoke("agents:remove", hostId, agentId) as Promise<void>,
+
+  createTask: (hostId: string, agentId: string, prompt: string, cwd?: string) =>
+    ipcRenderer.invoke("tasks:create", hostId, agentId, prompt, cwd) as Promise<TaskInfo>,
+  getTask: (taskId: string) => ipcRenderer.invoke("tasks:get", taskId) as Promise<TaskInfo>,
+  cancelTask: (taskId: string) => ipcRenderer.invoke("tasks:cancel", taskId) as Promise<void>,
+  startTaskStream: (taskId: string) => ipcRenderer.invoke("tasks:stream", taskId) as Promise<void>,
+  stopTaskStream: () => ipcRenderer.invoke("tasks:stopStream") as Promise<void>,
+
+  acpConnect: (hostId: string, agentId: string) =>
+    ipcRenderer.invoke("acp:connect", hostId, agentId) as Promise<void>,
+  acpDisconnect: () => ipcRenderer.invoke("acp:disconnect") as Promise<void>,
+  acpRequest: (method: string, params: Record<string, unknown> = {}) =>
+    ipcRenderer.invoke("acp:request", method, params) as Promise<unknown>,
+  acpPermissionResponse: (requestId: unknown, optionId: string | null) =>
+    ipcRenderer.invoke("acp:permission", requestId, optionId) as Promise<void>,
+
+  openWebUi: (hostId: string, agentId: string) =>
+    ipcRenderer.invoke("webui:open", hostId, agentId) as Promise<void>,
+  pickFiles: () => ipcRenderer.invoke("files:pick") as Promise<AttachedFile[]>,
+  copyText: (text: string) => ipcRenderer.invoke("copy:text", text) as Promise<void>,
+  openExternal: (url: string) => ipcRenderer.invoke("app:openExternal", url) as Promise<void>,
+  onEvent: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, event: ClientEvent) => callback(event);
+    ipcRenderer.on("client:event", listener);
+    return () => ipcRenderer.removeListener("client:event", listener);
+  },
+};
+
+contextBridge.exposeInMainWorld("agentdeck", bridge);

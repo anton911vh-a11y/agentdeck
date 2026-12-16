@@ -105,7 +105,7 @@ agentdeck://pair?relay=https%3A%2F%2Frelay.example.com%3A8444&code=7K4M-9Q2P&nam
 
 ## Установщики
 
-Все установщики собираются в GitHub Actions (`.github/workflows/host-desktop.yml`) при пуше тега `v*` или вручную (`workflow_dispatch`) и прикрепляются к GitHub Release.
+Все установщики собираются в GitHub Actions (`.github/workflows/desktop-apps.yml`) при пуше тега `v*` или вручную (`workflow_dispatch`) и прикрепляются к GitHub Release.
 
 | ОС | Формат | Особенности |
 | --- | --- | --- |
@@ -166,5 +166,5 @@ apps/host-desktop/src/renderer/        HTML/CSS/TS интерфейса
 apps/host-desktop/electron-builder.yml конфигурация установщиков всех ОС
 apps/host-desktop/test/                юнит-тесты утилит
 scripts/generate-host-icons.mjs        генератор PNG-иконок
-.github/workflows/host-desktop.yml     сборка и публикация установщиков
+.github/workflows/desktop-apps.yml     сборка и публикация установщиков
 ```

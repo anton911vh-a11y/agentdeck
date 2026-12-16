@@ -1,0 +1,28 @@
+{
+  "name": "@agentdeck/client-desktop",
+  "version": "0.0.15",
+  "private": true,
+  "description": "AgentDeck Desktop — настольный клиент для управления AI-агентами на удалённых компьютерах (macOS, Windows, Linux)",
+  "author": "AgentDeck",
+  "homepage": "https://github.com/anton911vh-a11y/agentdeck",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "npm run build && electron .",
+    "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "dist": "npm run build && electron-builder --config electron-builder.yml",
+    "dist:mac": "npm run build && electron-builder --config electron-builder.yml --mac",
+    "dist:win": "npm run build && electron-builder --config electron-builder.yml --win",
+    "dist:linux": "npm run build && electron-builder --config electron-builder.yml --linux"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  }
+}

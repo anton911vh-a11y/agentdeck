@@ -1,0 +1,469 @@
+import type { ClientEvent } from "../shared.ts";
+import * as Auth from "./auth.ts";
+import * as Chat from "./chat.ts";
+import { renderChatView } from "./chat-view.ts";
+import * as Hosts from "./hosts.ts";
+import { closeModal, renderModal } from "./modals.ts";
+import { renderSettingsView } from "./settings.ts";
+import { api, esc, fmtDateTime, friendlyError, hooks, originLabel, S, showToast, type View } from "./state.ts";
+import * as Tasks from "./tasks.ts";
+
+const VIEW_META: Record<View, [string, string]> = {
+  hosts: ["Компьютеры", "Управляйте агентами на удалённых компьютерах через Relay"],
+  chat: ["Чаты", "Диалоги с DeepSeek Harness, Codex, Claude Code и Antigravity"],
+  tasks: ["Задачи", "Запуск CLI-агентов и потоковый вывод с удалённых компьютеров"],
+  settings: ["Настройки", "Аккаунт, подключённые серверы и информация о приложении"],
+};
+
+let renderTimer: number | undefined;
+
+function scheduleRender(delay = 30): void {
+  if (renderTimer) return;
+  renderTimer = window.setTimeout(() => {
+    renderTimer = undefined;
+    render();
+  }, delay);
+}
+
+function render(): void {
+  const app = document.getElementById("app");
+  if (!app) return;
+  if (!S.auth) {
+    app.innerHTML = '<div class="auth-wrap"><div class="muted">Загрузка AgentDeck Desktop…</div></div>';
+    return;
+  }
+  if (!S.auth.authenticated) {
+    app.innerHTML = Auth.renderAuth();
+    return;
+  }
+
+  const active = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+  const activeId = active?.id || "";
+  let selStart: number | null = null;
+  let selEnd: number | null = null;
+  if (active && typeof active.selectionStart === "number") {
+    selStart = active.selectionStart;
+    selEnd = active.selectionEnd;
+  }
+  const messagesEl = document.getElementById("chat-messages");
+  const nearChatBottom = !messagesEl || messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 120;
+  const scrollEl = document.getElementById("main-scroll");
+  const scrollTop = scrollEl?.scrollTop ?? 0;
+
+  const [title, subtitle] = VIEW_META[S.view];
+  const onlineHosts = S.hosts.filter(host => host.online).length;
+  const user = S.auth.user;
+  const navItems: Array<[View, string, string]> = [
+    ["hosts", "Компьютеры", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'],
+    ["chat", "Чаты", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>'],
+    ["tasks", "Задачи", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>'],
+    ["settings", "Настройки", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.08-.08a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08A1.7 1.7 0 0 0 10 5.09V5a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08c.24.62.83 1.03 1.5 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>'],
+  ];
+
+  let viewHtml = "";
+  if (S.view === "hosts") viewHtml = Hosts.renderHostsView();
+  else if (S.view === "chat") viewHtml = renderChatView();
+  else if (S.view === "tasks") viewHtml = Tasks.renderTasksView();
+  else viewHtml = renderSettingsView();
+
+  const topPill = S.view === "chat"
+    ? `<span class="pill ${S.acpState === "open" ? "ok" : S.acpState === "error" ? "err" : ""}"><span class="dot ${S.acpState === "open" ? "ok" : S.acpState === "error" ? "err" : ""}"></span>${S.acpState === "open" ? "ACP на связи" : S.acpState === "connecting" ? "Подключение…" : S.acpState === "error" ? "Ошибка ACP" : "ACP не подключён"}</span>`
+    : `<span class="pill"><span class="dot ${onlineHosts ? "ok" : ""}"></span>${onlineHosts} из ${S.hosts.length} в сети</span>`;
+
+  app.innerHTML = `
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="logo">
+            <svg viewBox="0 0 32 32" width="20" height="20"><circle cx="16" cy="9.5" r="2.8" fill="#fff"/><circle cx="9" cy="21.5" r="2.8" fill="#fff"/><circle cx="23" cy="21.5" r="2.8" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <span>AgentDeck</span>
+        </div>
+        <div class="profile-card">
+          <b>${esc(user?.displayName || user?.email || "Аккаунт")}</b>
+          <small>${esc(user?.email || "")}</small>
+          <small>${esc(originLabel(S.auth.origin))}</small>
+          ${user?.role === "admin" ? '<span class="role">Администратор</span>' : ""}
+        </div>
+        <nav class="nav">
+          ${navItems.map(([id, label, icon]) => `<button class="nav-item ${S.view === id ? "active" : ""}" type="button" data-action="nav" data-view="${id}">${icon}<span>${label}</span></button>`).join("")}
+        </nav>
+        <div class="sidebar-foot">
+          <button class="btn small" type="button" data-action="refresh-all" ${S.hostsLoading ? "disabled" : ""}>↻ Обновить данные</button>
+          <small>AgentDeck Desktop ${esc(S.boot?.appVersion || "")}</small>
+        </div>
+      </aside>
+      <div class="content">
+        <header class="topbar">
+          <div>
+            <h1>${title}</h1>
+            <p>${subtitle}</p>
+          </div>
+          <div class="top-actions">${topPill}</div>
+        </header>
+        <div class="scroll-area" id="main-scroll">${viewHtml}</div>
+      </div>
+    </div>`;
+
+  if (scrollTop && S.view !== "chat") {
+    const nextScroll = document.getElementById("main-scroll");
+    if (nextScroll) nextScroll.scrollTop = scrollTop;
+  }
+  if (S.view === "chat" && S.room && nearChatBottom) {
+    const nextMessages = document.getElementById("chat-messages");
+    if (nextMessages) nextMessages.scrollTop = nextMessages.scrollHeight;
+  }
+  if (activeId) {
+    const el = document.getElementById(activeId) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (el && typeof el.focus === "function") {
+      el.focus();
+      if (selStart !== null && typeof el.setSelectionRange === "function") {
+        try { el.setSelectionRange(selStart, selEnd ?? selStart); } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
+async function enterApp(): Promise<void> {
+  S.view = "hosts";
+  Tasks.loadTaskHistory();
+  await Hosts.loadHosts(true);
+  Hosts.ensureSelections();
+  Tasks.ensureTaskSelection();
+  if (S.taskHostId) void Tasks.refreshTaskCwdOptions(S.taskHostId);
+  Chat.clearChatSelection();
+  render();
+}
+
+async function handleSessionExpired(): Promise<void> {
+  showToast("Сессия истекла. Войдите снова.", true);
+  try {
+    const boot = await api.bootstrap();
+    S.boot = boot;
+    Auth.applyAuthState(boot.auth);
+  } catch {
+    if (S.auth) S.auth = { ...S.auth, authenticated: false, user: null };
+  }
+  Auth.resetClientData();
+  S.view = "hosts";
+  render();
+}
+
+async function handleAction(action: string, element: HTMLElement): Promise<void> {
+  const dataset = element.dataset;
+  switch (action) {
+    case "auth-mode":
+      S.authMode = dataset.mode === "register" ? "register" : "login";
+      S.authError = "";
+      render();
+      break;
+    case "auth-health":
+      await Auth.checkServerHealth();
+      break;
+    case "switch-profile":
+      await Auth.switchProfile(dataset.origin || "");
+      break;
+    case "prefill-profile":
+      Auth.prefillProfile(dataset.origin || "");
+      break;
+    case "remove-profile":
+      await Auth.removeProfile(dataset.origin || "");
+      break;
+    case "logout":
+      await Auth.logout();
+      break;
+    case "nav": {
+      const view = dataset.view as View;
+      if (view === "chat") Chat.openChatView();
+      else if (view === "tasks") Tasks.openTasksView();
+      else {
+        S.view = view;
+        render();
+      }
+      break;
+    }
+    case "refresh-all":
+    case "refresh-hosts":
+      await Hosts.loadHosts(true);
+      break;
+    case "open-pairing":
+      await Hosts.openPairingModal();
+      break;
+    case "pairing-tab":
+      if (S.pairingModal) {
+        S.pairingModal.tab = (dataset.tab as any) || "app";
+        renderModal();
+      }
+      break;
+    case "copy-text": {
+      const source = dataset.copyId ? document.getElementById(dataset.copyId) : null;
+      await Hosts.copyPairingText(source?.textContent || "");
+      break;
+    }
+    case "open-releases":
+      await api.openExternal("https://github.com/anton911vh-a11y/agentdeck/releases/latest").catch(error => showToast(friendlyError(error), true));
+      break;
+    case "open-github":
+      await api.openExternal("https://github.com/anton911vh-a11y/agentdeck").catch(error => showToast(friendlyError(error), true));
+      break;
+    case "host-rescan":
+      await Hosts.rescanHost(dataset.host || "");
+      break;
+    case "agent-control":
+      await Hosts.controlAgent(dataset.host || "", dataset.agent || "", dataset.cmd === "stop" ? "stop" : "start");
+      break;
+    case "agent-webui":
+      await Hosts.openWebUi(dataset.host || "", dataset.agent || "");
+      break;
+    case "agent-chat":
+      Chat.openChatView(dataset.host || "", dataset.agent || "");
+      break;
+    case "agent-tasks":
+      Tasks.openTasksView(dataset.host || "", dataset.agent || "");
+      break;
+    case "agent-delete-open":
+      Hosts.openDeleteAgentModal(dataset.host || "", dataset.agent || "", dataset.name || "");
+      break;
+    case "delete-agent-confirm":
+      await Hosts.confirmDeleteAgent();
+      break;
+    case "workspaces-open":
+      Hosts.openWorkspacesModal(dataset.host || "");
+      break;
+    case "ws-refresh":
+      await Hosts.refreshWorkspacesModal();
+      break;
+    case "ws-browse":
+      await Hosts.browseWorkspacesModal(dataset.path || undefined);
+      break;
+    case "ws-remove":
+      await Hosts.workspacesModalRemove(dataset.path || "");
+      break;
+    case "ws-add-manual":
+      await Hosts.workspacesModalAdd(S.workspacesModal?.manual || "");
+      break;
+    case "ws-add-path":
+      await Hosts.workspacesModalAdd(dataset.path || "");
+      break;
+    case "ws-add-current":
+      await Hosts.workspacesModalAdd(S.workspacesModal?.browse?.path || "");
+      break;
+    case "logs-open":
+      Hosts.openLogsModal(dataset.host || "");
+      break;
+    case "logs-refresh":
+      await Hosts.refreshLogsModal();
+      break;
+    case "logs-copy": {
+      const source = document.getElementById("logs-modal-text");
+      await Hosts.copyPairingText(source?.textContent || "");
+      break;
+    }
+    case "rename-host-open":
+      Hosts.openRenameModal(dataset.host || "");
+      break;
+    case "delete-host-open":
+      Hosts.openDeleteModal(dataset.host || "");
+      break;
+    case "delete-confirm":
+      await Hosts.confirmDeleteHost();
+      break;
+    case "add-agent-open":
+      Hosts.openAddAgentModal(dataset.host || "");
+      break;
+    case "close-modal":
+      closeModal();
+      break;
+
+    case "refresh-chats":
+      await Chat.refreshChats();
+      break;
+    case "open-chat":
+      await Chat.openChat(dataset.id || "");
+      break;
+    case "new-chat-open":
+      await Chat.openNewChatModal();
+      break;
+    case "newchat-pick-cwd":
+      if (S.newChatModal) {
+        S.newChatModal.cwd = dataset.path || "";
+        renderModal();
+      }
+      break;
+    case "back-list":
+      await Chat.backToList();
+      break;
+    case "reconnect-chat":
+      await Chat.reconnectChat();
+      break;
+    case "refresh-room":
+      await Chat.refreshCurrentRoom();
+      break;
+    case "takeover-chat":
+      await Chat.takeoverChat();
+      break;
+    case "fork-chat":
+      await Chat.forkChat();
+      break;
+    case "toggle-auto":
+      await Chat.toggleAuto();
+      break;
+    case "quote-msg":
+      Chat.quoteMessage(Number(dataset.idx));
+      break;
+    case "branch-msg":
+      await Chat.branchMessage(Number(dataset.idx));
+      break;
+    case "remove-note":
+      Chat.removeNote(Number(dataset.idx));
+      break;
+    case "remove-att":
+      Chat.removeAttachment(Number(dataset.idx));
+      break;
+    case "attach-files":
+      await Chat.pickChatFiles();
+      break;
+    case "send-prompt":
+      await Chat.sendPrompt();
+      break;
+    case "stop-prompt":
+      await Chat.stopPrompt();
+      break;
+    case "answer-perm":
+      await Chat.answerPermission(Number(dataset.idx), dataset.opt || null);
+      break;
+    case "allow-all-perm":
+      await Chat.allowAllPermissions(Number(dataset.idx));
+      break;
+
+    case "task-start":
+      await Tasks.startTask();
+      break;
+    case "task-cancel":
+      await Tasks.cancelCurrentTask();
+      break;
+    case "task-refresh":
+      await Tasks.refreshCurrentTask();
+      break;
+    case "task-open-history":
+      await Tasks.openTaskHistory(dataset.id || "");
+      break;
+  }
+}
+
+function bindEvents(): void {
+  document.addEventListener("click", event => {
+    const target = event.target as HTMLElement;
+    if (target.classList.contains("modal-backdrop")) {
+      closeModal();
+      return;
+    }
+    const actionEl = target.closest<HTMLElement>("[data-action]");
+    if (actionEl?.dataset.action) {
+      void handleAction(actionEl.dataset.action, actionEl).catch(error => showToast(friendlyError(error), true));
+    }
+  });
+
+  document.addEventListener("change", event => {
+    const target = event.target as HTMLInputElement | HTMLSelectElement;
+    const change = target.dataset.change;
+    if (!change) return;
+    const value = target.value;
+    if (change === "chat-host") Chat.selectChatHost(value);
+    else if (change === "chat-agent") Chat.selectChatAgent(value);
+    else if (change === "task-host") Tasks.selectTaskHost(value);
+    else if (change === "task-agent") Tasks.selectTaskAgent(value);
+    else if (change === "model-select") {
+      const configId = target.dataset.configId || "";
+      void Chat.changeModel(configId, value).catch(error => showToast(friendlyError(error), true));
+    }
+  });
+
+  document.addEventListener("input", event => {
+    const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+    const value = target.value;
+    switch (target.id) {
+      case "auth-origin": S.authOrigin = value; break;
+      case "auth-email": S.authEmail = value; break;
+      case "auth-password": S.authPassword = value; break;
+      case "auth-name": S.authDisplayName = value; break;
+      case "msg-box": S.promptText = value; break;
+      case "task-prompt": S.taskPrompt = value; break;
+      case "task-cwd": S.taskCwd = value; break;
+      case "ws-manual": if (S.workspacesModal) S.workspacesModal.manual = value; break;
+      case "rename-input": if (S.renameModal) S.renameModal.name = value; break;
+      case "newchat-cwd": if (S.newChatModal) S.newChatModal.cwd = value; break;
+      case "agent-name": if (S.addAgentModal) S.addAgentModal.name = value; break;
+      case "agent-command": if (S.addAgentModal) S.addAgentModal.command = value; break;
+      case "agent-args": if (S.addAgentModal) S.addAgentModal.args = value; break;
+      case "agent-cwd": if (S.addAgentModal) S.addAgentModal.cwd = value; break;
+      case "agent-kind": if (S.addAgentModal) S.addAgentModal.kind = value === "acp" ? "acp" : "exec"; break;
+    }
+  });
+
+  document.addEventListener("submit", event => {
+    const form = event.target as HTMLFormElement;
+    const name = form.dataset.form;
+    if (!name) return;
+    event.preventDefault();
+    if (name === "auth") void Auth.submitAuth(S.authMode === "register");
+    else if (name === "rename") void Hosts.saveRenameModal();
+    else if (name === "newchat") void Chat.submitNewChat();
+    else if (name === "add-agent") void Hosts.saveAgentModal();
+  });
+
+  document.addEventListener("keydown", event => {
+    const target = event.target as HTMLElement;
+    if (event.key === "Escape") {
+      if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal) {
+        closeModal();
+      }
+      return;
+    }
+    if (target.id === "msg-box" && event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      void Chat.sendPrompt();
+    }
+    if (target.id === "task-prompt" && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      void Tasks.startTask();
+    }
+  });
+
+  api.onEvent((event: ClientEvent) => {
+    if (event.type === "session-expired") {
+      void handleSessionExpired();
+    } else if (event.type === "acp-state") {
+      Chat.onAcpState(event);
+    } else if (event.type === "acp-message") {
+      Chat.onAcpMessage(event.message);
+    } else if (event.type === "task-frame") {
+      Tasks.onTaskFrame(event);
+    } else if (event.type === "task-stream") {
+      Tasks.onTaskStream(event);
+    }
+  });
+}
+
+async function init(): Promise<void> {
+  hooks.render = render;
+  hooks.renderModal = renderModal;
+  hooks.scheduleRender = scheduleRender;
+  hooks.enterApp = enterApp;
+  bindEvents();
+  try {
+    const boot = await api.bootstrap();
+    S.boot = boot;
+    Auth.applyAuthState(boot.auth);
+    if (boot.auth.authenticated) {
+      await enterApp();
+    } else {
+      render();
+    }
+  } catch (error) {
+    showToast(friendlyError(error), true);
+    render();
+  }
+}
+
+void init();

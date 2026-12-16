@@ -1,4 +1,4 @@
-name: Build Host Desktop
+name: Build Desktop Apps
 
 on:
   workflow_dispatch:
@@ -16,17 +16,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: mac
-            name: macOS
+          - id: host-mac
+            name: Host (macOS)
             os: macos-latest
+            dir: apps/host-desktop
             build: npx electron-builder --config electron-builder.yml --mac --arm64 --x64
-          - id: windows
-            name: Windows
+          - id: host-windows
+            name: Host (Windows)
             os: windows-latest
+            dir: apps/host-desktop
             build: npx electron-builder --config electron-builder.yml --win --x64
-          - id: linux
-            name: Linux
+          - id: host-linux
+            name: Host (Linux)
             os: ubuntu-latest
+            dir: apps/host-desktop
+            build: npx electron-builder --config electron-builder.yml --linux --x64
+          - id: client-mac
+            name: Desktop (macOS)
+            os: macos-latest
+            dir: apps/client-desktop
+            build: npx electron-builder --config electron-builder.yml --mac --arm64 --x64
+          - id: client-windows
+            name: Desktop (Windows)
+            os: windows-latest
+            dir: apps/client-desktop
+            build: npx electron-builder --config electron-builder.yml --win --x64
+          - id: client-linux
+            name: Desktop (Linux)
+            os: ubuntu-latest
+            dir: apps/client-desktop
             build: npx electron-builder --config electron-builder.yml --linux --x64
     runs-on: ${{ matrix.os }}
     env:
@@ -46,18 +64,18 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        if: matrix.id != 'windows'
+        if: matrix.id == 'host-linux'
         run: npm run test
 
-      - name: Package host desktop
-        working-directory: apps/host-desktop
+      - name: Package application
+        working-directory: ${{ matrix.dir }}
         run: ${{ matrix.build }}
 
       - name: Stage installers
         shell: bash
         run: |
           mkdir -p artifacts
-          find apps/host-desktop/release -maxdepth 1 -type f \( \
+          find ${{ matrix.dir }}/release -maxdepth 1 -type f \( \
             -name '*.dmg' -o -name '*.zip' -o -name '*.exe' \
             -o -name '*.AppImage' -o -name '*.deb' \
           \) -exec cp {} artifacts/ \;
@@ -65,7 +83,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: host-desktop-${{ matrix.id }}
+          name: desktop-${{ matrix.id }}
           path: artifacts/*
           if-no-files-found: error
 
@@ -78,7 +96,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: host-desktop-*
+          pattern: desktop-*
           merge-multiple: true
 
       - name: Publish release assets

@@ -1,0 +1,52 @@
+appId: com.agentdeck.client
+productName: AgentDeck Desktop
+copyright: Copyright © AgentDeck
+afterPack: scripts/after-pack.cjs
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: assets
+    to: assets
+asar: true
+npmRebuild: false
+artifactName: AgentDeck-Desktop-${version}-${os}-${arch}.${ext}
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.png
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - dmg
+    - zip
+  extendInfo:
+    NSHumanReadableCopyright: Copyright © AgentDeck
+win:
+  icon: build/icon.png
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AgentDeck Desktop
+  artifactName: AgentDeck-Desktop-Setup-${version}-${arch}.${ext}
+linux:
+  icon: build/icon.png
+  executableName: agentdeck-desktop
+  category: Network
+  maintainer: AgentDeck
+  synopsis: AgentDeck Desktop — управление удалёнными AI-агентами
+  description: >
+    AgentDeck Desktop подключается к вашему Relay-серверу и позволяет управлять
+    AI-агентами на удалённых компьютерах: чаты, разрешения, вложения, задачи и Web UI.
+  target:
+    - AppImage
+    - deb
+  artifactName: AgentDeck-Desktop-${version}-${arch}.${ext}

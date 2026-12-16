@@ -1,0 +1,267 @@
+export interface User {
+  id: string;
+  email: string;
+  displayName: string;
+  role?: "admin" | "user";
+  createdAt?: string;
+}
+
+export interface ProfileSummary {
+  origin: string;
+  email: string;
+  displayName: string;
+  authenticated: boolean;
+  user?: User;
+  lastUsedAt?: string;
+}
+
+export interface AuthState {
+  authenticated: boolean;
+  origin: string;
+  user: User | null;
+  profiles: ProfileSummary[];
+  error?: string | null;
+}
+
+export interface HealthInfo {
+  ok: boolean;
+  name: string;
+  version: string;
+  appVersion: string;
+  time?: string;
+}
+
+export interface BootstrapData {
+  appVersion: string;
+  platform: string;
+  auth: AuthState;
+}
+
+export interface AgentCapabilities {
+  acp?: boolean;
+  webUi?: boolean;
+  remoteControl?: boolean;
+  chat?: boolean;
+  exec?: boolean;
+}
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  kind: "acp" | "exec" | string;
+  status: "running" | "stopped" | "starting" | "error" | string;
+  builtin?: boolean;
+  version?: string;
+  lastError?: string | null;
+  capabilities?: AgentCapabilities;
+  cwd?: string;
+  allowedWorkspaces?: string[];
+  command?: string;
+  args?: string[];
+}
+
+export interface HostSummary {
+  id: string;
+  name: string;
+  platform: string;
+  version: string;
+  online: boolean;
+  lastSeen?: string | null;
+  pairedAt: string;
+  agents: AgentInfo[];
+}
+
+export interface PairingInfo {
+  code: string;
+  expiresAt: string;
+  hostCommandHint?: string;
+  origin: string;
+}
+
+export interface HostLogs {
+  path: string;
+  lines: string[];
+}
+
+export interface WorkspaceBrowseEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface WorkspaceBrowseResult {
+  path: string;
+  parent: string | null;
+  entries: WorkspaceBrowseEntry[];
+  roots: string[];
+  drives?: string[];
+}
+
+export interface TaskInfo {
+  id: string;
+  hostId: string;
+  agentId: string;
+  status: "running" | "done" | "error" | "cancelled" | string;
+  exitCode?: number | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  bytes?: number;
+}
+
+export interface ChatToolCall {
+  id: string;
+  name: string;
+  title?: string;
+  status?: string;
+  input?: string;
+  output?: string;
+}
+
+export interface ChatImage {
+  data: string;
+  mimeType: string;
+  name?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system" | "tool" | string;
+  text: string;
+  thinking?: string;
+  tools?: ChatToolCall[];
+  images?: ChatImage[];
+  at?: string;
+}
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  preview?: string;
+  cwd: string;
+  updatedAt?: string;
+  source: string;
+  agentId: string;
+  model?: string;
+  project?: string;
+  projectPath?: string;
+  main?: boolean;
+  order?: number;
+}
+
+export interface QuotaWindow {
+  id?: string;
+  group?: string;
+  label: string;
+  usedPercent: number;
+  windowMinutes?: number;
+  resetsAt?: string;
+}
+
+export interface QuotaAutoContinue {
+  enabled: boolean;
+  scheduledAt?: string;
+  status?: string;
+  reason?: string;
+}
+
+export interface AgentQuota {
+  exhausted: boolean;
+  warning?: boolean;
+  warningMessage?: string;
+  planType?: string;
+  summary?: string;
+  resetsAt?: string;
+  windows?: QuotaWindow[];
+  creditsBalance?: string;
+  autoContinue?: QuotaAutoContinue;
+}
+
+export interface ChatOpenResult {
+  sessionId: string;
+  title?: string;
+  cwd: string;
+  messages: ChatMessage[];
+  configOptions?: unknown[];
+  quota?: AgentQuota;
+  truncated?: boolean;
+  readOnly?: boolean;
+  canTakeover?: boolean;
+  canFork?: boolean;
+  autoApprove?: boolean;
+  permissionMode?: string;
+  notice?: string;
+  forkedFrom?: string;
+  seedQuote?: string;
+}
+
+export interface AttachedFile {
+  name: string;
+  mime: string;
+  size: number;
+  base64: string;
+  isImage: boolean;
+}
+
+export interface LoginInput {
+  origin: string;
+  email: string;
+  password: string;
+  displayName?: string;
+  register?: boolean;
+}
+
+export interface AgentDraft {
+  name: string;
+  kind: "acp" | "exec";
+  command: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+}
+
+export type ClientEvent =
+  | { type: "acp-state"; state: "connecting" | "open" | "closed" | "error"; hostId: string; agentId: string; error?: string }
+  | { type: "acp-message"; message: unknown }
+  | { type: "task-frame"; taskId: string; frame: unknown }
+  | { type: "task-stream"; taskId: string; state: "open" | "closed" | "error"; error?: string }
+  | { type: "session-expired" };
+
+export interface DesktopBridge {
+  bootstrap(): Promise<BootstrapData>;
+  serverHealth(origin: string): Promise<HealthInfo>;
+  login(input: LoginInput): Promise<AuthState>;
+  logout(): Promise<AuthState>;
+  switchProfile(origin: string): Promise<AuthState>;
+  removeProfile(origin: string): Promise<AuthState>;
+
+  listHosts(): Promise<HostSummary[]>;
+  createPairingCode(): Promise<PairingInfo>;
+  renameHost(hostId: string, name: string): Promise<void>;
+  deleteHost(hostId: string): Promise<void>;
+  getWorkspaces(hostId: string): Promise<string[]>;
+  updateWorkspaces(hostId: string, allowedWorkspaces: string[]): Promise<string[]>;
+  browseWorkspaces(hostId: string, path?: string): Promise<WorkspaceBrowseResult>;
+  getHostLogs(hostId: string, lines?: number): Promise<HostLogs>;
+  rescanAgents(hostId: string): Promise<AgentInfo[]>;
+  agentControl(hostId: string, agentId: string, action: "start" | "stop"): Promise<unknown>;
+  addAgent(hostId: string, draft: AgentDraft): Promise<AgentInfo>;
+  updateAgent(hostId: string, agentId: string, patch: Partial<AgentDraft> & { enabled?: boolean }): Promise<AgentInfo>;
+  removeAgent(hostId: string, agentId: string): Promise<void>;
+
+  createTask(hostId: string, agentId: string, prompt: string, cwd?: string): Promise<TaskInfo>;
+  getTask(taskId: string): Promise<TaskInfo>;
+  cancelTask(taskId: string): Promise<void>;
+  startTaskStream(taskId: string): Promise<void>;
+  stopTaskStream(): Promise<void>;
+
+  acpConnect(hostId: string, agentId: string): Promise<void>;
+  acpDisconnect(): Promise<void>;
+  acpRequest(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  acpPermissionResponse(requestId: unknown, optionId: string | null): Promise<void>;
+
+  openWebUi(hostId: string, agentId: string): Promise<void>;
+  pickFiles(): Promise<AttachedFile[]>;
+  copyText(text: string): Promise<void>;
+  openExternal(url: string): Promise<void>;
+  onEvent(callback: (event: ClientEvent) => void): () => void;
+}

@@ -17,3 +17,5 @@ coverage/
 
 # Host desktop builds
 apps/host-desktop/release/
+
+apps/client-desktop/release/

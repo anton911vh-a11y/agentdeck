@@ -1,0 +1,386 @@
+import type {
+  AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
+  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, TaskInfo, WorkspaceBrowseResult,
+} from "../shared.ts";
+
+declare global {
+  interface Window { agentdeck: DesktopBridge }
+}
+
+export const api: DesktopBridge = window.agentdeck;
+
+export type View = "hosts" | "chat" | "tasks" | "settings";
+export type AcpState = "idle" | "connecting" | "open" | "closed" | "error";
+export type PairingTab = "app" | "linux" | "windows" | "macoscli";
+
+export interface ChatItem {
+  role: string;
+  text?: string;
+  images?: ChatImage[];
+  title?: string;
+  status?: string;
+  detail?: string;
+  toolId?: string;
+}
+
+export interface RoomState {
+  sessionId: string;
+  title?: string;
+  cwd: string;
+  readOnly?: boolean;
+  canTakeover?: boolean;
+  canFork?: boolean;
+  autoApprove?: boolean;
+  notice?: string;
+  permissionMode?: string;
+}
+
+export interface ApprovalRequest {
+  id: unknown;
+  params: {
+    options?: Array<{ optionId: string; name?: string; kind?: string }>;
+    toolCall?: { title?: string; name?: string; content?: unknown; rawInput?: unknown };
+    [key: string]: unknown;
+  };
+}
+
+export interface ConfigOption {
+  id: string;
+  name?: string;
+  category?: string;
+  currentValue?: string;
+  options?: Array<{
+    value?: string;
+    name?: string;
+    options?: Array<{ value: string; name: string }>;
+  }>;
+}
+
+export interface TaskHistoryEntry {
+  id: string;
+  hostId: string;
+  agentId: string;
+  prompt: string;
+  cwd?: string;
+  status: string;
+  startedAt: string;
+}
+
+export interface PairingModalState extends PairingInfo {
+  tab: PairingTab;
+}
+
+export interface WorkspacesModalState {
+  hostId: string;
+  hostName: string;
+  list: string[];
+  browse: WorkspaceBrowseResult | null;
+  loading: boolean;
+  busy: boolean;
+  error: string;
+  manual: string;
+}
+
+export interface LogsModalState {
+  hostId: string;
+  hostName: string;
+  data: HostLogs | null;
+  loading: boolean;
+  error: string;
+}
+
+export interface RenameModalState {
+  hostId: string;
+  name: string;
+  busy: boolean;
+  error: string;
+}
+
+export interface DeleteModalState {
+  hostId: string;
+  name: string;
+  busy: boolean;
+  error: string;
+}
+
+export interface DeleteAgentModalState {
+  hostId: string;
+  agentId: string;
+  name: string;
+  busy: boolean;
+  error: string;
+}
+
+export interface NewChatModalState {
+  hostId: string;
+  agentId: string;
+  cwd: string;
+  options: string[];
+  busy: boolean;
+  error: string;
+}
+
+export interface AddAgentModalState {
+  hostId: string;
+  hostName: string;
+  name: string;
+  kind: "acp" | "exec";
+  command: string;
+  args: string;
+  cwd: string;
+  busy: boolean;
+  error: string;
+}
+
+export interface State {
+  boot: BootstrapData | null;
+  auth: AuthState | null;
+  view: View;
+
+  hosts: HostSummary[];
+  hostsLoading: boolean;
+  hostsError: string;
+
+  chatHostId: string;
+  chatAgentId: string;
+  chats: ChatSummary[];
+  chatsLoading: boolean;
+  room: RoomState | null;
+  roomLoading: boolean;
+  items: ChatItem[];
+  approvals: ApprovalRequest[];
+  options: ConfigOption[];
+  quota: AgentQuota | null;
+  notes: string[];
+  attachments: AttachedFile[];
+  promptText: string;
+  prompting: boolean;
+  acpState: AcpState;
+  acpHostId: string;
+  acpAgentId: string;
+  acpError: string;
+  chatError: string;
+
+  taskHostId: string;
+  taskAgentId: string;
+  taskCwdOptions: string[];
+  task: TaskInfo | null;
+  taskPrompt: string;
+  taskCwd: string;
+  taskLog: string;
+  taskError: string;
+  taskConnectionError: string;
+  taskStreaming: boolean;
+  taskCreating: boolean;
+  taskHistory: TaskHistoryEntry[];
+  taskDecoders: { stdout: TextDecoder; stderr: TextDecoder };
+
+  authMode: "login" | "register";
+  authOrigin: string;
+  authEmail: string;
+  authPassword: string;
+  authDisplayName: string;
+  authError: string;
+  authBusy: boolean;
+  authHealth: HealthInfo | null;
+  authHealthError: string;
+  authHealthBusy: boolean;
+
+  pairingModal: PairingModalState | null;
+  workspacesModal: WorkspacesModalState | null;
+  logsModal: LogsModalState | null;
+  renameModal: RenameModalState | null;
+  deleteModal: DeleteModalState | null;
+  deleteAgentModal: DeleteAgentModalState | null;
+  newChatModal: NewChatModalState | null;
+  addAgentModal: AddAgentModalState | null;
+}
+
+export const S: State = {
+  boot: null,
+  auth: null,
+  view: "hosts",
+
+  hosts: [],
+  hostsLoading: false,
+  hostsError: "",
+
+  chatHostId: "",
+  chatAgentId: "",
+  chats: [],
+  chatsLoading: false,
+  room: null,
+  roomLoading: false,
+  items: [],
+  approvals: [],
+  options: [],
+  quota: null,
+  notes: [],
+  attachments: [],
+  promptText: "",
+  prompting: false,
+  acpState: "idle",
+  acpHostId: "",
+  acpAgentId: "",
+  acpError: "",
+  chatError: "",
+
+  taskHostId: "",
+  taskAgentId: "",
+  taskCwdOptions: [],
+  task: null,
+  taskPrompt: "",
+  taskCwd: "",
+  taskLog: "",
+  taskError: "",
+  taskConnectionError: "",
+  taskStreaming: false,
+  taskCreating: false,
+  taskHistory: [],
+  taskDecoders: { stdout: new TextDecoder("utf-8"), stderr: new TextDecoder("utf-8") },
+
+  authMode: "login",
+  authOrigin: "",
+  authEmail: "",
+  authPassword: "",
+  authDisplayName: "",
+  authError: "",
+  authBusy: false,
+  authHealth: null,
+  authHealthError: "",
+  authHealthBusy: false,
+
+  pairingModal: null,
+  workspacesModal: null,
+  logsModal: null,
+  renameModal: null,
+  deleteModal: null,
+  deleteAgentModal: null,
+  newChatModal: null,
+  addAgentModal: null,
+};
+
+export const hooks = {
+  render: () => {},
+  renderModal: () => {},
+  scheduleRender: (_delay?: number) => {},
+  enterApp: async () => {},
+};
+
+export function esc(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, char => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!
+  ));
+}
+
+export function friendlyError(error: unknown): string {
+  let message = error instanceof Error ? error.message : String(error ?? "");
+  for (let i = 0; i < 3; i++) {
+    const next = message
+      .replace(/^Error invoking remote method '[^']+':\s*/, "")
+      .replace(/^(?:Error|RelayError):\s*/, "")
+      .trim();
+    if (next === message) break;
+    message = next;
+  }
+  return message || "Неизвестная ошибка";
+}
+
+export function showToast(message: string, isError = false): void {
+  const toast = document.getElementById("toast");
+  if (!toast) return;
+  toast.textContent = message;
+  toast.classList.toggle("error", isError);
+  toast.classList.remove("hidden");
+  const win = window as unknown as { __toastTimer?: number };
+  if (win.__toastTimer) window.clearTimeout(win.__toastTimer);
+  win.__toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 3200);
+}
+
+export function fmtDateTime(iso?: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+export function fmtTime(iso?: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+export function originLabel(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
+
+export function renderMarkdown(text: string): string {
+  const parts = String(text ?? "").split("```");
+  return parts.map((part, index) => {
+    if (index % 2 === 1) {
+      const newline = part.indexOf("\n");
+      const body = newline >= 0 ? part.slice(newline + 1) : part;
+      return `<pre>${esc(body)}</pre>`;
+    }
+    return esc(part)
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  }).join("");
+}
+
+export function currentHost(): HostSummary | undefined {
+  return S.hosts.find(host => host.id === S.chatHostId);
+}
+
+export function agentById(host: HostSummary | undefined, agentId: string): AgentInfo | undefined {
+  return host?.agents.find(agent => agent.id === agentId);
+}
+
+export function chatAgentsOf(host: HostSummary | undefined): AgentInfo[] {
+  return (host?.agents || []).filter(agent => agent.capabilities?.chat);
+}
+
+export function execAgentsOf(host: HostSummary | undefined): AgentInfo[] {
+  return (host?.agents || []).filter(agent => agent.kind === "exec" || agent.capabilities?.exec);
+}
+
+export function flattenMessages(result: ChatOpenResult): ChatItem[] {
+  const items: ChatItem[] = [];
+  for (const message of result.messages || []) {
+    if (message.thinking) items.push({ role: "thinking", text: message.thinking });
+    for (const tool of message.tools || []) {
+      items.push({
+        role: "tool",
+        toolId: tool.id,
+        title: tool.title || tool.name || "Инструмент",
+        status: tool.status || "",
+        detail: [tool.input, tool.output].filter(Boolean).join("\n"),
+      });
+    }
+    if (message.text || (message.images && message.images.length)) {
+      items.push({
+        role: message.role === "assistant" ? "assistant" : message.role === "user" ? "user" : message.role === "system" ? "system" : "assistant",
+        text: message.text || "",
+        ...(message.images?.length ? { images: message.images } : {}),
+      });
+    }
+  }
+  return items;
+}
+
+export function syncApprovals(result: unknown): void {
+  const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
+  if (!Array.isArray(record.permissions)) return;
+  S.approvals = record.permissions.map(entry => {
+    const item = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+    return {
+      id: item.id,
+      params: (item.params && typeof item.params === "object" ? item.params : {}) as ApprovalRequest["params"],
+    };
+  });
+}

@@ -1,6 +1,6 @@
 # AgentDeck — пульт для DeepSeek Harness, Antigravity, Codex и Claude Code
 
-Android-приложение + Web/PWA-клиент + self-hosted Relay-сервер + настольное приложение и демон для компьютера (macOS, Windows, Linux). Позволяет с телефона из любой точки мира управлять ИИ-агентами, запущенными на ваших компьютерах за NAT.
+Android-приложение + Web/PWA-клиент + настольный клиент для компьютера + self-hosted Relay-сервер + настольное приложение и демон для компьютера (macOS, Windows, Linux). Позволяет с телефона из любой точки мира управлять ИИ-агентами, запущенными на ваших компьютерах за NAT.
 
 ## Основные возможности
 
@@ -17,7 +17,7 @@ Android-приложение + Web/PWA-клиент + self-hosted Relay-серв
 ## Архитектура
 
 ```text
-Android / Web AgentDeck  ⇄  Relay (ваш VPS, TLS)  ⇄  Host Agent (macOS / Windows / Linux)  ⇄  DSH / Antigravity / Codex / Claude
+Android / Web / Desktop AgentDeck  ⇄  Relay (ваш VPS, TLS)  ⇄  Host Agent (macOS / Windows / Linux)  ⇄  DSH / Antigravity / Codex / Claude
 ```
 
 - **Relay** (`packages/relay`) — аккаунты и администрирование пользователей, привязка хостов, WSS-туннель, reverse-proxy для Web UI, раздача APK/установщиков и Web/PWA.
@@ -125,6 +125,14 @@ adb install -r dist/agentdeck-debug.apk
 
 Подробное описание интерфейса, трея, ссылки `agentdeck://`, автозапуска и сборки установщиков — в [docs/HOST_DESKTOP.md](docs/HOST_DESKTOP.md).
 
+### Управление с другого компьютера (AgentDeck Desktop)
+
+Для работы с хостами с ноутбука или другого компьютера есть настольный клиент **AgentDeck Desktop** (macOS, Windows, Linux). Он подключается к тому же Relay и даёт тот же набор возможностей, что и Android-приложение: список компьютеров и агентов, чаты с потоковой выдачей, разрешения, модели, вложения, форк и takeover диалогов, Web UI, запуск CLI-задач и просмотр логов.
+
+Установщики — в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest): `AgentDeck-Desktop-*-mac-*.dmg`, `AgentDeck-Desktop-Setup-*-x64.exe`, `AgentDeck-Desktop-*.AppImage` и `.deb`.
+
+При первом запуске укажите адрес Relay и войдите в аккаунт — клиент сразу покажет все компьютеры. Подробное описание: [docs/CLIENT_DESKTOP.md](docs/CLIENT_DESKTOP.md).
+
 ### Headless-установка (сервер / терминал)
 
 Без графического интерфейса можно использовать прежние скрипты и CLI (потребуется Node.js ≥ 22):
@@ -172,6 +180,7 @@ packages/relay      relay-сервер и Web/PWA-клиент (Node.js)
 packages/acp-bridge ACP-клиент, хаб и политики разрешений
 apps/host-agent     фоновый демон для macOS, Windows и Linux
 apps/host-desktop   настольное приложение AgentDeck Host (Electron: трей, онбординг, установщики)
+apps/client-desktop настольный клиент AgentDeck Desktop (управление хостами и чатами через Relay)
 android/            Android-приложение (Kotlin + Jetpack Compose)
 deploy/             Docker Compose, Caddy, systemd, шаблоны nginx
 scripts/            сборка APK, установщики Windows/Linux, проверки
