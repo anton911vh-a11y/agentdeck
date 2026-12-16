@@ -39,7 +39,7 @@ export interface RelayOptions {
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.15";
+const APP_VERSION = process.env.APP_VERSION || "0.0.16";
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const UI_PATH = /^\/ui\/([\w-]+)(\/.*)?$/;
@@ -456,7 +456,7 @@ export async function createRelayServer(options: RelayOptions) {
         const apkStat = options.apkPath && existsSync(options.apkPath) ? await stat(options.apkPath).catch(() => undefined) : undefined;
         payloadText = JSON.stringify({
           appVersion: APP_VERSION,
-          versionCode: 15,
+          versionCode: 16,
           tag: `v${APP_VERSION}`,
           githubRepo: GITHUB_REPO,
           apkUrl: `${origin!.origin}/download/agentdeck.apk`,

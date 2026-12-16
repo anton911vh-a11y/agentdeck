@@ -16,36 +16,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: host-mac
-            name: Host (macOS)
+          - id: macos
+            name: macOS
             os: macos-latest
-            dir: apps/host-desktop
-            build: npx electron-builder --config electron-builder.yml --mac --arm64 --x64
-          - id: host-windows
-            name: Host (Windows)
+          - id: windows
+            name: Windows
             os: windows-latest
-            dir: apps/host-desktop
-            build: npx electron-builder --config electron-builder.yml --win --x64
-          - id: host-linux
-            name: Host (Linux)
+          - id: linux
+            name: Linux
             os: ubuntu-latest
-            dir: apps/host-desktop
-            build: npx electron-builder --config electron-builder.yml --linux --x64
-          - id: client-mac
-            name: Desktop (macOS)
-            os: macos-latest
-            dir: apps/client-desktop
-            build: npx electron-builder --config electron-builder.yml --mac --arm64 --x64
-          - id: client-windows
-            name: Desktop (Windows)
-            os: windows-latest
-            dir: apps/client-desktop
-            build: npx electron-builder --config electron-builder.yml --win --x64
-          - id: client-linux
-            name: Desktop (Linux)
-            os: ubuntu-latest
-            dir: apps/client-desktop
-            build: npx electron-builder --config electron-builder.yml --linux --x64
     runs-on: ${{ matrix.os }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -64,18 +43,44 @@ jobs:
         run: npm run build
 
       - name: Run tests
-        if: matrix.id == 'host-linux'
+        if: matrix.id == 'linux'
         run: npm run test
 
-      - name: Package application
-        working-directory: ${{ matrix.dir }}
-        run: ${{ matrix.build }}
+      - name: Package AgentDeck Host (macOS)
+        if: matrix.id == 'macos'
+        working-directory: apps/host-desktop
+        run: npx electron-builder --config electron-builder.yml --mac --arm64 --x64
+
+      - name: Package AgentDeck Desktop (macOS)
+        if: matrix.id == 'macos'
+        working-directory: apps/client-desktop
+        run: npx electron-builder --config electron-builder.yml --mac --arm64 --x64
+
+      - name: Package AgentDeck Host (Windows)
+        if: matrix.id == 'windows'
+        working-directory: apps/host-desktop
+        run: npx electron-builder --config electron-builder.yml --win --x64
+
+      - name: Package AgentDeck Desktop (Windows)
+        if: matrix.id == 'windows'
+        working-directory: apps/client-desktop
+        run: npx electron-builder --config electron-builder.yml --win --x64
+
+      - name: Package AgentDeck Host (Linux)
+        if: matrix.id == 'linux'
+        working-directory: apps/host-desktop
+        run: npx electron-builder --config electron-builder.yml --linux --x64
+
+      - name: Package AgentDeck Desktop (Linux)
+        if: matrix.id == 'linux'
+        working-directory: apps/client-desktop
+        run: npx electron-builder --config electron-builder.yml --linux --x64
 
       - name: Stage installers
         shell: bash
         run: |
           mkdir -p artifacts
-          find ${{ matrix.dir }}/release -maxdepth 1 -type f \( \
+          find apps/host-desktop/release apps/client-desktop/release -maxdepth 1 -type f \( \
             -name '*.dmg' -o -name '*.zip' -o -name '*.exe' \
             -o -name '*.AppImage' -o -name '*.deb' \
           \) -exec cp {} artifacts/ \;
