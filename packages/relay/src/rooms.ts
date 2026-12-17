@@ -49,7 +49,7 @@ export class Rooms {
       if (!host) throw new ApiError(400, "bad-request", "Укажите hostId или привяжите компьютер");
       hostId = host.id;
     }
-    if (!this.store.snapshot.hosts.some(row => row.id === hostId)) {
+    if (!this.store.snapshot.hosts.some(row => row.id === hostId && row.ownerId === userId)) {
       throw new ApiError(400, "bad-request", "Некорректный hostId");
     }
     const member: RoomMember = { userId, displayName, email, role: "owner", joinedAt: nowIso() };

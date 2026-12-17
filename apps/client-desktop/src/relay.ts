@@ -228,7 +228,18 @@ export class RelayClient {
     return { status: response.status, body: parsed, cookie };
   }
 
-  private async refreshTokens(): Promise<void> {
+  private refreshPromise?: Promise<void>;
+
+  private refreshTokens(): Promise<void> {
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.performRefresh().finally(() => {
+        this.refreshPromise = undefined;
+      });
+    }
+    return this.refreshPromise;
+  }
+
+  private async performRefresh(): Promise<void> {
     if (!this.origin || !this.refreshToken) throw new RelayError(401, "Сессия истекла. Войдите снова.");
     const response = await this.raw(this.origin, "POST", "/v1/auth/refresh", { refreshToken: this.refreshToken });
     if (response.status >= 400) throw errorFromResponse(response);

@@ -526,12 +526,12 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.18" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.23" });
 
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.18", versionCode: 18, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.23", versionCode: 23, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
@@ -639,5 +639,75 @@ describe("relay API and tunnel", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("enforces room host ownership, membership boundaries and the task action allowlist", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const ownerHost = await env.pair(owner.accessToken);
+    const other = await env.register({ email: "other@example.com", password: "example password", displayName: "Other" });
+
+    // Another user cannot point a new room at someone else's host.
+    const hijack = await env.api("/v1/rooms", "POST", { name: "hijack", projectPath: "/work", hostId: ownerHost.hostId }, other.accessToken);
+    expect(hijack.status).toBe(400);
+
+    const seen: TunnelFrame[] = [];
+    await fakeHost(env, ownerHost, (frame, send) => {
+      seen.push(frame);
+      if (frame.type === "cmd") send({ type: "cmd.result", id: frame.id, ok: true, payload: {} });
+    });
+    const created = await env.api("/v1/rooms", "POST", { name: "Owner room", projectPath: "/work", hostId: ownerHost.hostId }, owner.accessToken);
+    expect(created.status).toBe(201);
+    const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+
+    // Non-members are rejected on every room surface.
+    expect((await env.api(`/v1/rooms/${roomId}`, "GET", undefined, other.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${roomId}/team`, "GET", undefined, other.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${roomId}/tasks`, "GET", undefined, other.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${roomId}/knowledge`, "GET", undefined, other.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: other.user.id }, other.accessToken)).status).toBe(403);
+
+    // Unknown task actions are rejected and never forwarded to the host.
+    const commandsBefore = seen.filter(frame => frame.type === "cmd").length;
+    expect((await env.api(`/v1/rooms/${roomId}/tasks/rtask-000001/drop`, "POST", {}, owner.accessToken)).status).toBe(404);
+    expect(seen.filter(frame => frame.type === "cmd").length).toBe(commandsBefore);
+
+    // Allowed actions are forwarded scoped to the room.
+    const finish = await env.api(`/v1/rooms/${roomId}/tasks/rtask-000001/finish`, "POST", { outcome: "done" }, owner.accessToken);
+    expect(finish.status).toBe(200);
+    expect(seen.find(frame => frame.type === "cmd" && frame.cmd === "rooms.tasks.finish"))
+      .toMatchObject({ payload: expect.objectContaining({ roomId, taskId: "rtask-000001", outcome: "done" }) });
+  });
+
+  it("removes a deleted user's rooms and their memberships/invitations in other rooms", async () => {
+    const env = await setup();
+    const admin = await env.register();
+    const adminHost = await env.pair(admin.accessToken);
+    const friendRes = await env.api("/v1/admin/users", "POST", { email: "friend@example.com", displayName: "Friend" }, admin.accessToken);
+    expect(friendRes.status).toBe(201);
+    const friend = await body<{ user: { id: string; email: string }; password: string }>(friendRes);
+    const friendLogin = await body<AuthResponse>(await env.api("/v1/auth/login", "POST", { email: friend.user.email, password: friend.password }));
+    const friendHost = await env.pair(friendLogin.accessToken);
+
+    const adminRoom = (await body<{ room: { id: string } }>(
+      await env.api("/v1/rooms", "POST", { name: "Admin room", projectPath: "/work", hostId: adminHost.hostId }, admin.accessToken),
+    )).room;
+    expect((await env.api(`/v1/rooms/${adminRoom.id}/members`, "POST", { userId: friend.user.id }, admin.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${adminRoom.id}/join`, "POST", {}, friendLogin.accessToken)).status).toBe(200);
+    const friendRoom = (await body<{ room: { id: string } }>(
+      await env.api("/v1/rooms", "POST", { name: "Friend room", projectPath: "/work", hostId: friendHost.hostId }, friendLogin.accessToken),
+    )).room;
+
+    expect((await env.api(`/v1/admin/users/${friend.user.id}`, "DELETE", undefined, admin.accessToken)).status).toBe(204);
+
+    const adminRoomAfter = await body<{
+      room: { members: Array<{ userId: string }>; invitations: Array<{ userId: string }> };
+    }>(await env.api(`/v1/rooms/${adminRoom.id}`, "GET", undefined, admin.accessToken));
+    expect(adminRoomAfter.room.members.some(member => member.userId === friend.user.id)).toBe(false);
+    expect(adminRoomAfter.room.invitations.some(invitation => invitation.userId === friend.user.id)).toBe(false);
+
+    const disk = JSON.parse(await readFile(join(env.dir, "agentdeck.json"), "utf8")) as { rooms: Array<{ id: string }> };
+    expect(disk.rooms.some(room => room.id === friendRoom.id)).toBe(false);
+    expect(disk.rooms.some(room => room.id === adminRoom.id)).toBe(true);
   });
 });

@@ -9,6 +9,7 @@ import { RelayClient, RelayError } from "./relay.ts";
 import type { AgentDraft, AttachedFile, ClientEvent, LoginInput } from "./shared.ts";
 import { ProfileStore, type StoreCrypto } from "./store.ts";
 import { isAllowedWebUiNavigation, isImageMime, mimeForPath } from "./utils.ts";
+import { clearWebUiSession } from "./webSession.ts";
 
 const APP_NAME = "AgentDeck Desktop";
 const clientHome = resolve(process.env.AGENTDECK_CLIENT_HOME || join(homedir(), ".agentdeck-desktop"));
@@ -68,6 +69,7 @@ function assetPath(name: string): string {
 }
 
 function emitEvent(event: ClientEvent): void {
+  if (event.type === "session-expired") clearWebUiSession();
   if (event.type === "acp-message") {
     const message = event.message as { method?: string; params?: { toolCall?: { title?: string } } } | null;
     if (message?.method === "session/request_permission" && Notification.isSupported()) {
@@ -242,7 +244,11 @@ function registerIpc(): void {
       register: value.register === true,
     });
   });
-  ipcMain.handle("auth:logout", () => client.logout());
+  ipcMain.handle("auth:logout", async () => {
+    const state = await client.logout();
+    clearWebUiSession();
+    return state;
+  });
   ipcMain.handle("profiles:switch", (_event, origin: unknown) =>
     client.switchProfile(typeof origin === "string" ? origin : ""));
   ipcMain.handle("profiles:remove", (_event, origin: unknown) =>

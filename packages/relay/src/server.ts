@@ -42,15 +42,16 @@ export interface RelayOptions {
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.18";
+const APP_VERSION = process.env.APP_VERSION || "0.0.23";
 const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
-const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 18;
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 23;
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const UI_PATH = /^\/ui\/([\w-]+)(\/.*)?$/;
 const HOST_PATH = /^\/v1\/hosts\/([\w-]+)(?:\/(.*))?$/;
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const ROOM_TASK_ACTIONS = new Set(["claim", "finish"]);
 
 function newCode() {
   const value = Array.from(randomBytes(8), byte => PAIR_ALPHABET[byte & 31]).join("");
@@ -629,6 +630,10 @@ export async function createRelayServer(options: RelayOptions) {
 
     const roomService = (roomId: string) => {
       const room = rooms.get(roomId, user.id);
+      const roomHost = store.snapshot.hosts.find(row => row.id === room.hostId);
+      if (!roomHost || roomHost.ownerId !== room.ownerId) {
+        throw new ApiError(403, "forbidden", "Компьютер комнаты недоступен");
+      }
       const tunnel = connected(room.hostId);
       // Комнатные команды к хосту scoped к roomId.
       const roomCommand = (cmd: string, payload: unknown) =>
@@ -684,17 +689,17 @@ export async function createRelayServer(options: RelayOptions) {
         return json(res, 200, await roomCommand("rooms.knowledge.list", {}));
       }
       if (suffix && suffix.startsWith("tasks/")) {
-        const { roomCommand } = roomService(roomId);
-        const taskPath = /^tasks\/([^/]+)(?:\/(.+))?$/.exec(suffix)!;
+        const taskPath = /^tasks\/([^/]+)(?:\/(.+))?$/.exec(suffix);
+        if (!taskPath) throw notFound();
         const taskId = decodeURIComponent(taskPath[1]);
         const action = taskPath[2];
-        if (action === "claim" && method === "POST") {
+        if (!action || method !== "POST" || !ROOM_TASK_ACTIONS.has(action)) throw notFound();
+        const { roomCommand } = roomService(roomId);
+        if (action === "claim") {
           return json(res, 200, await roomCommand("rooms.tasks.claim", { taskId }));
         }
-        if (action && method === "POST") {
-          return json(res, 200, await roomCommand(`rooms.tasks.${action}`, { taskId, ...(roomService(roomId) && {}), ...asObject(await readBody(req).catch(() => ({}))) }));
-        }
-        throw notFound();
+        const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
+        return json(res, 200, await roomCommand(`rooms.tasks.${action}`, { taskId, ...body }));
       }
     }
     const taskPath = /^\/v1\/tasks\/([^/]+)(\/cancel)?$/.exec(pathname);

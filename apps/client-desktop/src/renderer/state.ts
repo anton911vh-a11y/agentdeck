@@ -94,6 +94,27 @@ export interface CreateRoomModalState {
   error: string;
 }
 
+export interface RoomInviteModalState {
+  roomId: string;
+  value: string;
+  busy: boolean;
+  error: string;
+}
+
+export interface RoomTaskModalState {
+  roomId: string;
+  title: string;
+  busy: boolean;
+  error: string;
+}
+
+export interface RoomRenameModalState {
+  roomId: string;
+  name: string;
+  busy: boolean;
+  error: string;
+}
+
 export interface RoomDetailState {
   room: Room | null;
   tasks: unknown[];
@@ -169,6 +190,9 @@ export interface State {
   roomsError: string;
   selectedRoomId: string;
   createRoomModal: CreateRoomModalState | null;
+  roomInviteModal: RoomInviteModalState | null;
+  roomTaskModal: RoomTaskModalState | null;
+  roomRenameModal: RoomRenameModalState | null;
   roomDetail: RoomDetailState | null;
 
   chatHostId: string;
@@ -240,6 +264,9 @@ export const S: State = {
   roomsError: "",
   selectedRoomId: "",
   createRoomModal: null,
+  roomInviteModal: null,
+  roomTaskModal: null,
+  roomRenameModal: null,
   roomDetail: null,
 
   chatHostId: "",

@@ -137,6 +137,13 @@ export class Auth {
       data.hosts = data.hosts.filter(h => h.ownerId !== targetUserId);
       data.pairingCodes = data.pairingCodes.filter(p => p.ownerId !== targetUserId);
       data.tasks = data.tasks.filter(t => !hostSet.has(t.hostId));
+      data.rooms = data.rooms
+        .filter(room => room.ownerId !== targetUserId)
+        .map(room => ({
+          ...room,
+          members: room.members.filter(member => member.userId !== targetUserId),
+          invitations: room.invitations.filter(invitation => invitation.userId !== targetUserId),
+        }));
       return { removedSessionIds, removedHostIds };
     });
   }

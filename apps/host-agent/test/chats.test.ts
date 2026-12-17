@@ -11,7 +11,7 @@ import { AntigravityChats, antigravityMessages, parseAntigravityUsage } from "..
 import { stageAttachments } from "../src/chats/attachments.ts";
 import { ClaudeChats, parseClaudeLines } from "../src/chats/claudeChats.ts";
 import { CodexChats } from "../src/chats/codexChats.ts";
-import { DshChats, parseDshCredentialsGrant, parseDshLog, parseDshUserSummary } from "../src/chats/dshChats.ts";
+import { DshChats, isDeepSeekHarnessProcess, parseDshCredentialsGrant, parseDshLog, parseDshUserSummary } from "../src/chats/dshChats.ts";
 import { OpencodeChats } from "../src/chats/opencodeChats.ts";
 import { buildDshOverlayPatch, parseDesktopDshCatalog } from "../src/dshAgent.ts";
 import { versionFrom } from "../src/util.ts";
@@ -667,4 +667,14 @@ it("maps OpenCode ACP sessions, history, models, permission mode, branch and for
   expect(ocHub.request).toHaveBeenCalledWith("session/fork", { sessionId: "oc1", cwd, mcpServers: [] });
   expect(forked).toMatchObject({ sessionId: "oc-fork", forkedFrom: "oc1" });
   expect(versionFrom("opencode v2.5.1")).toBe("2.5.1");
+});
+
+it("only treats DeepSeek Harness desktop processes as lock-holder takeover targets", () => {
+  expect(isDeepSeekHarnessProcess("/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness --type=renderer")).toBe(true);
+  expect(isDeepSeekHarnessProcess("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")).toBe(true);
+  expect(isDeepSeekHarnessProcess("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh --profile acp")).toBe(false);
+  expect(isDeepSeekHarnessProcess("node\n/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh\0--profile\0acp")).toBe(false);
+  expect(isDeepSeekHarnessProcess("vim /home/user/.dsh/sessions/work/s1/session.lock")).toBe(false);
+  expect(isDeepSeekHarnessProcess("/usr/bin/less /tmp/session.lock")).toBe(false);
+  expect(isDeepSeekHarnessProcess("code -r /tmp/session.lock")).toBe(false);
 });

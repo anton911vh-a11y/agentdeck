@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { agentDeckHome, configPath, defaultWorkspaces, loadConfig, removeConfig, saveConfig } from "../src/config.ts";
+import { agentDeckHome, configPath, defaultWorkspaces, loadAgentPrefs, loadConfig, removeConfig, saveConfig } from "../src/config.ts";
 import { validateCwd } from "../src/util.ts";
 import { serviceContents } from "../src/service.ts";
 
@@ -41,6 +41,17 @@ describe("config", () => {
       relayUrl: "https://relay.example", pairedAt: "2026-01-01T00:00:00.000Z",
     }));
     expect(loadConfig()?.allowedWorkspaces).toEqual(defaultWorkspaces());
+  });
+
+  it("returns empty prefs instead of throwing when agent-prefs.json is corrupt", () => {
+    writeFileSync(join(home, "agent-prefs.json"), "{ not valid json");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(loadAgentPrefs(home)).toEqual({});
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("quotes service paths and preserves the AgentDeck home", () => {

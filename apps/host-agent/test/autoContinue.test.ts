@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentQuotaInfo } from "@agentdeck/protocol";
+import { loadAgentPrefs } from "../src/config.ts";
 import {
   AutoContinueManager, detectLimitExhaustion, enrichQuotaWithWarnings, matchesLimitPattern,
   parseNumericBalance, parseResetTimeFromText,
@@ -93,6 +94,62 @@ it("schedules, decorates and cancels an auto-continue entry on quota exhaustion"
     expect(manager.isEnabled("dsh")).toBe(false);
     await manager.setEnabled("dsh", true);
     expect(manager.isEnabled("dsh")).toBe(true);
+  } finally {
+    manager.shutdown();
+  }
+});
+
+it("toggling auto-continue for one agent leaves the global default untouched", async () => {
+  const manager = new AutoContinueManager(home, {
+    refreshQuota: vi.fn(async () => undefined),
+    runResumePrompt: vi.fn(async () => {}),
+    isSessionBusy: () => false,
+    onQuotaChanged: () => {},
+    onNotify: () => {},
+  });
+  try {
+    await manager.setEnabled("dsh", false);
+    const prefs = loadAgentPrefs(home);
+    expect(prefs.autoContinueOnLimit).toBeUndefined();
+    expect((prefs as unknown as Record<string, { autoContinueOnLimit?: boolean }>).dsh?.autoContinueOnLimit).toBe(false);
+    expect(manager.isEnabled("dsh")).toBe(false);
+    expect(manager.isEnabled("codex")).toBe(true);
+
+    await manager.setEnabled(undefined, false);
+    expect(loadAgentPrefs(home).autoContinueOnLimit).toBe(false);
+    expect(manager.isEnabled("codex")).toBe(false);
+  } finally {
+    manager.shutdown();
+  }
+});
+
+it("logs auto-continue timer failures instead of leaking unhandled rejections", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-01T10:00:00.000Z"));
+  const raw = quota({
+    exhausted: true,
+    windows: [{ label: "5 ч", usedPercent: 100, resetsAt: "2026-01-01T11:00:00.000Z" }],
+  });
+  const logger = { warn: vi.fn() };
+  const manager = new AutoContinueManager(home, {
+    refreshQuota: vi.fn(async () => raw),
+    runResumePrompt: vi.fn(async () => {}),
+    isSessionBusy: () => false,
+    onQuotaChanged: () => {},
+    onNotify: () => {},
+    logger,
+  });
+  try {
+    await manager.onTurnFinished({
+      agentId: "dsh", sessionId: "s1", cwd: "/workspace/project", stopReason: "error",
+      errorText: "usage limit reached", quota: raw,
+    });
+    expect(manager.entryFor("dsh", "s1")).toBeDefined();
+    (manager as unknown as { executeEntry: (key: string) => Promise<void> }).executeEntry =
+      () => Promise.reject(new Error("boom"));
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+    await Promise.resolve();
+    expect(logger.warn).toHaveBeenCalled();
   } finally {
     manager.shutdown();
   }

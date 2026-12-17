@@ -1,9 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { HostError, record, string, optionalString } from "./util.ts";
 
 const TTL_LOCK = 300_000;
+const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const TASK_ID_PATTERN = /^rtask-\d{6}$/;
+const SAFE_NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}._ -]{0,127}$/u;
+
+function safeName(value: string, field: string): string {
+  if (!SAFE_NAME_PATTERN.test(value) || value === "." || value === ".." || basename(value) !== value) {
+    throw new HostError("bad-request", `Invalid ${field}`);
+  }
+  return value;
+}
+
+function assertTaskId(value: string): string {
+  if (!TASK_ID_PATTERN.test(value)) throw new HostError("bad-request", "Invalid taskId");
+  return value;
+}
 
 export interface RoomAgent {
   id: string;
@@ -30,6 +45,7 @@ export class RoomSpace {
     home: string,
     readonly roomId: string,
   ) {
+    if (!ROOM_ID_PATTERN.test(roomId)) throw new HostError("bad-request", "Invalid roomId");
     this.root = join(home, "shared", "rooms", roomId);
   }
 
@@ -154,7 +170,7 @@ export class RoomSpace {
 
   /** Взять задачу в работу (advisory lock). */
   async claimTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string }> {
-    const taskId = string(payload.taskId, "taskId");
+    const taskId = assertTaskId(string(payload.taskId, "taskId"));
     const agentId = optionalString(payload.agentId, "agentId") ?? "system";
     const ok = await this.acquireLock(`task-${taskId}`, agentId);
     if (ok) {
@@ -167,7 +183,7 @@ export class RoomSpace {
 
   /** Зафиксировать результат и снять блокировку. */
   async finishTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string }> {
-    const taskId = string(payload.taskId, "taskId");
+    const taskId = assertTaskId(string(payload.taskId, "taskId"));
     const agentId = optionalString(payload.agentId, "agentId") ?? "system";
     const outcome = string(payload.outcome ?? "done", "outcome");
     const artifact = optionalString(payload.artifact, "artifact");
@@ -189,13 +205,19 @@ export class RoomSpace {
 
   /** Опубликовать знание: черновик → rename в knowledge/, обновить index. */
   async publishKnowledge(payload: Record<string, unknown>): Promise<{ file: string; source: string }> {
-    const filename = string(payload.filename, "filename");
-    const source = optionalString(payload.source, "source") ?? "system";
+    const filename = safeName(string(payload.filename, "filename"), "filename");
+    if (filename === "index.json") throw new HostError("bad-request", "Invalid filename");
+    const source = safeName(optionalString(payload.source, "source") ?? "system", "source");
     const content = string(payload.content ?? "", "content");
-    const draftDir = this.path("knowledge", "_drafts", source);
+    const knowledgeRoot = resolve(this.root, "knowledge");
+    const draftDir = resolve(knowledgeRoot, "_drafts", source);
+    const targetPath = resolve(knowledgeRoot, filename);
+    if (!draftDir.startsWith(knowledgeRoot + sep) || !targetPath.startsWith(knowledgeRoot + sep)) {
+      throw new HostError("bad-request", "Invalid knowledge path");
+    }
     await mkdir(draftDir, { recursive: true });
     await writeFile(join(draftDir, filename), content);
-    await rename(join(draftDir, filename), this.path("knowledge", filename));
+    await rename(join(draftDir, filename), targetPath);
     const idx = (await this.readJson<{ entries: Array<Record<string, unknown>> }>(this.path("knowledge", "index.json"))) ?? { entries: [] };
     const entry = { id: `kb-${Date.now()}`, path: `knowledge/${filename}`, updatedAt: Date.now(), source };
     const existing = idx.entries.findIndex(e => e.path === `knowledge/${filename}`);

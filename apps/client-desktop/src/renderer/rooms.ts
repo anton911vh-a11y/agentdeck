@@ -81,7 +81,7 @@ function roomCard(room: Room): string {
       </div>
       <div class="host-actions">
         <button class="btn small primary" type="button" data-action="room-open" data-room="${esc(room.id)}">Открыть</button>
-        <button class="btn small" type="button" data-action="room-rename-open" data-room="${esc(room.id)}">Имя</button>
+        <button class="btn small" type="button" data-action="room-rename-open" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Имя</button>
         ${room.ownerId === S.auth?.user?.id
           ? `<button class="btn small danger" type="button" data-action="room-delete-open" data-room="${esc(room.id)}">Удалить</button>`
           : `<button class="btn small" type="button" data-action="room-leave" data-room="${esc(room.id)}">Покинуть</button>`}
@@ -117,7 +117,7 @@ export function createRoomModalHtml(): string {
   const hosts = S.hosts.filter(h => h.online);
   const hostOptions = hosts.map(h => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join("") || '<option value="">Нет онлайн-компьютеров</option>';
   return `
-    <div class="modal-backdrop" data-action="modal-close">
+    <div class="modal-backdrop">
       <div class="modal" data-modal="true">
         <h3>Создать комнату</h3>
         <div class="form-row"><label>Название</label><input data-field="room-name" value="${esc(m.name)}" placeholder="Например: Бэкенд метео"></div>
@@ -125,7 +125,7 @@ export function createRoomModalHtml(): string {
         <div class="form-row"><label>Компьютер (ведущий)</label><select data-field="room-host">${hostOptions}</select></div>
         ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
         <div class="row" style="justify-content:flex-end;gap:8px;margin-top:16px">
-          <button class="btn small" type="button" data-action="modal-close">Отмена</button>
+          <button class="btn small" type="button" data-action="close-modal">Отмена</button>
           <button class="btn small primary" type="button" data-action="room-create-save" ${m.busy ? "disabled" : ""}>Создать</button>
         </div>
       </div>
@@ -152,44 +152,55 @@ export async function saveRoomModal(): Promise<void> {
     hooks.renderModal();
     await openRoom(room.id);
   } catch (error) {
-    S.createRoomModal!.busy = false;
-    S.createRoomModal!.error = friendlyError(error);
-    hooks.renderModal();
+    if (S.createRoomModal === m) {
+      m.busy = false;
+      m.error = friendlyError(error);
+      hooks.renderModal();
+    }
   }
 }
 
 export async function openRoom(roomId: string): Promise<void> {
-  S.roomDetail = { room: null, tasks: [], knowledge: [], team: null, loading: true, busy: false, error: "" };
+  const detail = { room: null, tasks: [], knowledge: [], team: null, loading: true, busy: false, error: "" };
+  S.roomDetail = detail;
   hooks.render();
   try {
     const [room, team] = await Promise.all([
       api.getRoom(roomId),
       api.getRoomTeam(roomId).catch(() => null),
     ]);
+    if (S.roomDetail !== detail) return;
     S.roomDetail = { room, tasks: [], knowledge: [], team, loading: false, busy: false, error: "" };
     await refreshRoomSpace(roomId);
   } catch (error) {
-    S.roomDetail!.loading = false;
-    S.roomDetail!.error = friendlyError(error);
-    hooks.render();
+    if (S.roomDetail === detail) {
+      detail.loading = false;
+      detail.error = friendlyError(error);
+      hooks.render();
+    }
   }
 }
 
 export async function refreshRoomSpace(roomId: string): Promise<void> {
-  if (!S.roomDetail) return;
-  S.roomDetail.loading = true;
+  const detail = S.roomDetail;
+  if (!detail) return;
+  detail.loading = true;
   hooks.render();
   try {
     const tasksRaw = await api.roomCommand(roomId, "rooms.tasks.list", {}) as { tasks?: unknown[] } | unknown[];
     const knowledgeRaw = await api.roomCommand(roomId, "rooms.knowledge.list", {}) as { entries?: unknown[] } | unknown[];
-    S.roomDetail.tasks = Array.isArray(tasksRaw) ? tasksRaw : Array.isArray((tasksRaw as { tasks?: unknown[] })?.tasks) ? (tasksRaw as { tasks?: unknown[] }).tasks! : [];
-    S.roomDetail.knowledge = Array.isArray(knowledgeRaw) ? knowledgeRaw : Array.isArray((knowledgeRaw as { entries?: unknown[] })?.entries) ? (knowledgeRaw as { entries?: unknown[] }).entries! : [];
-    S.roomDetail.error = "";
+    if (S.roomDetail !== detail || detail.room?.id !== roomId) return;
+    detail.tasks = Array.isArray(tasksRaw) ? tasksRaw : Array.isArray((tasksRaw as { tasks?: unknown[] })?.tasks) ? (tasksRaw as { tasks?: unknown[] }).tasks! : [];
+    detail.knowledge = Array.isArray(knowledgeRaw) ? knowledgeRaw : Array.isArray((knowledgeRaw as { entries?: unknown[] })?.entries) ? (knowledgeRaw as { entries?: unknown[] }).entries! : [];
+    detail.error = "";
   } catch (error) {
-    S.roomDetail.error = friendlyError(error);
+    if (S.roomDetail !== detail || detail.room?.id !== roomId) return;
+    detail.error = friendlyError(error);
   } finally {
-    S.roomDetail.loading = false;
-    hooks.render();
+    if (S.roomDetail === detail && detail.room?.id === roomId) {
+      detail.loading = false;
+      hooks.render();
+    }
   }
 }
 
@@ -237,18 +248,50 @@ export function roomDetailHtml(): string {
 }
 
 export function openInviteModal(roomId: string): void {
-  const userId = window.prompt("userId участника (email-адрес):", "");
-  if (!userId) return;
-  void inviteMember(roomId, userId);
+  if (!roomId) return;
+  S.roomInviteModal = { roomId, value: "", busy: false, error: "" };
+  hooks.renderModal();
 }
 
-export async function inviteMember(roomId: string, userId: string): Promise<void> {
+export function roomInviteModalHtml(): string {
+  const m = S.roomInviteModal;
+  if (!m) return "";
+  return `
+    <div class="modal-backdrop">
+      <div class="modal" data-modal="true">
+        <h3>Пригласить участника</h3>
+        <div class="form-row"><label>Email или ID пользователя</label><input data-field="room-invite-user" value="${esc(m.value)}" placeholder="user@example.com" spellcheck="false"></div>
+        ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:16px">
+          <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
+          <button class="btn small primary" type="button" data-action="room-invite-save" ${m.busy ? "disabled" : ""}>Пригласить</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+export async function saveInviteModal(): Promise<void> {
+  const m = S.roomInviteModal;
+  if (!m || m.busy) return;
+  const input = document.querySelector("[data-field=room-invite-user]") as HTMLInputElement | null;
+  m.value = (input?.value ?? m.value).trim();
+  if (!m.value) { m.error = "Укажите email или ID пользователя"; hooks.renderModal(); return; }
+  m.busy = true;
+  m.error = "";
+  hooks.renderModal();
   try {
-    await api.inviteRoomMember(roomId, userId.trim());
-    showToast(`Приглашение отправлено ${userId.trim()}`);
-    await openRoom(roomId);
+    await api.inviteRoomMember(m.roomId, m.value);
+    const invited = m.value;
+    if (S.roomInviteModal === m) S.roomInviteModal = null;
+    hooks.renderModal();
+    showToast(`Приглашение отправлено ${invited}`);
+    if (S.roomDetail?.room?.id === m.roomId) await openRoom(m.roomId);
   } catch (error) {
-    showToast(friendlyError(error), true);
+    if (S.roomInviteModal === m) {
+      m.busy = false;
+      m.error = friendlyError(error);
+      hooks.renderModal();
+    }
   }
 }
 
@@ -262,19 +305,50 @@ export async function removeMember(roomId: string, userId: string, name: string)
   }
 }
 
-function roomTaskPrompt(): string {
-  return window.prompt("Текст комнатной задачи:", "") ?? "";
+export function openRoomTaskModal(roomId: string): void {
+  if (!roomId) return;
+  S.roomTaskModal = { roomId, title: "", busy: false, error: "" };
+  hooks.renderModal();
 }
 
-export async function createRoomTask(roomId: string): Promise<void> {
-  const title = roomTaskPrompt();
-  if (!title) return;
+export function roomTaskModalHtml(): string {
+  const m = S.roomTaskModal;
+  if (!m) return "";
+  return `
+    <div class="modal-backdrop">
+      <div class="modal" data-modal="true">
+        <h3>Новая задача</h3>
+        <div class="form-row"><label>Текст комнатной задачи</label><textarea rows="3" data-field="room-task-title" spellcheck="false">${esc(m.title)}</textarea></div>
+        ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:16px">
+          <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
+          <button class="btn small primary" type="button" data-action="room-task-create-save" ${m.busy ? "disabled" : ""}>Создать</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+export async function saveRoomTaskModal(): Promise<void> {
+  const m = S.roomTaskModal;
+  if (!m || m.busy) return;
+  const input = document.querySelector("[data-field=room-task-title]") as HTMLTextAreaElement | null;
+  m.title = (input?.value ?? m.title).trim();
+  if (!m.title) { m.error = "Введите текст задачи"; hooks.renderModal(); return; }
+  m.busy = true;
+  m.error = "";
+  hooks.renderModal();
   try {
-    await api.roomCommand(roomId, "rooms.tasks.create", { title });
+    await api.roomCommand(m.roomId, "rooms.tasks.create", { title: m.title });
+    if (S.roomTaskModal === m) S.roomTaskModal = null;
+    hooks.renderModal();
     showToast("Задача создана");
-    await refreshRoomSpace(roomId);
+    if (S.roomDetail?.room?.id === m.roomId) await refreshRoomSpace(m.roomId);
   } catch (error) {
-    showToast(friendlyError(error), true);
+    if (S.roomTaskModal === m) {
+      m.busy = false;
+      m.error = friendlyError(error);
+      hooks.renderModal();
+    }
   }
 }
 
@@ -320,15 +394,51 @@ export async function deleteRoom(roomId: string, name: string): Promise<void> {
   }
 }
 
-export async function renameRoom(roomId: string, current: string): Promise<void> {
-  const name = window.prompt("Новое название:", current);
-  if (!name?.trim()) return;
+export function openRoomRenameModal(roomId: string, current: string): void {
+  if (!roomId) return;
+  const known = S.rooms.find(item => item.id === roomId)?.name || current || "";
+  S.roomRenameModal = { roomId, name: known, busy: false, error: "" };
+  hooks.renderModal();
+}
+
+export function roomRenameModalHtml(): string {
+  const m = S.roomRenameModal;
+  if (!m) return "";
+  return `
+    <div class="modal-backdrop">
+      <div class="modal" data-modal="true">
+        <h3>Переименовать комнату</h3>
+        <div class="form-row"><label>Название</label><input data-field="room-rename-name" value="${esc(m.name)}" placeholder="Новое название"></div>
+        ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:16px">
+          <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
+          <button class="btn small primary" type="button" data-action="room-rename-save" ${m.busy ? "disabled" : ""}>Сохранить</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+export async function saveRoomRenameModal(): Promise<void> {
+  const m = S.roomRenameModal;
+  if (!m || m.busy) return;
+  const input = document.querySelector("[data-field=room-rename-name]") as HTMLInputElement | null;
+  m.name = (input?.value ?? m.name).trim();
+  if (!m.name) { m.error = "Укажите название"; hooks.renderModal(); return; }
+  m.busy = true;
+  m.error = "";
+  hooks.renderModal();
   try {
-    await api.renameRoom(roomId, name.trim());
+    await api.renameRoom(m.roomId, m.name);
+    if (S.roomRenameModal === m) S.roomRenameModal = null;
+    hooks.renderModal();
     await loadRooms();
-    if (S.roomDetail?.room?.id === roomId) await openRoom(roomId);
+    if (S.roomDetail?.room?.id === m.roomId) await openRoom(m.roomId);
   } catch (error) {
-    showToast(friendlyError(error), true);
+    if (S.roomRenameModal === m) {
+      m.busy = false;
+      m.error = friendlyError(error);
+      hooks.renderModal();
+    }
   }
 }
 

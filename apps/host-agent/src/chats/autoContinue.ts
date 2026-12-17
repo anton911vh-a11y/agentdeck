@@ -341,11 +341,12 @@ export class AutoContinueManager {
 
   async setEnabled(agentId: string | undefined, enabled: boolean): Promise<void> {
     const prefs: AgentPrefs = loadAgentPrefs(this.deckHome);
-    prefs.autoContinueOnLimit = enabled;
     const prefKey = agentId ? asPrefAgentKey(agentId) : undefined;
     if (prefKey) {
       const perAgent = prefs as unknown as Record<string, { autoContinueOnLimit?: boolean }>;
       perAgent[prefKey] = { ...(perAgent[prefKey] ?? {}), autoContinueOnLimit: enabled };
+    } else {
+      prefs.autoContinueOnLimit = enabled;
     }
     saveAgentPrefs(prefs, this.deckHome);
 
@@ -587,7 +588,9 @@ export class AutoContinueManager {
         this.armTimer(key);
         return;
       }
-      void this.executeEntry(key);
+      void this.executeEntry(key).catch(error => {
+        this.callbacks.logger?.warn("Auto-continue entry failed", error instanceof Error ? error.message : String(error));
+      });
     }, stepMs);
     timer.unref();
     this.timers.set(key, timer);

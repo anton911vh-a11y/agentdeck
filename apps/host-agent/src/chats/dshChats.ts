@@ -344,6 +344,20 @@ export function parseDshUserSummary(raw: unknown): AgentQuotaInfo | undefined {
   };
 }
 
+/**
+ * True only for DeepSeek Harness desktop processes (and never for our ACP
+ * harness child, whose command line carries `--profile acp`). Used before
+ * SIGTERM-ing a process that holds a DSH session lock.
+ */
+export function isDeepSeekHarnessProcess(commandLine: string): boolean {
+  const line = commandLine.replace(/\0/g, " ");
+  if (/(?:^|\s)--profile\s+acp\b/.test(line) || /--profile\0?acp\b/.test(commandLine)) return false;
+  return /DeepSeek Harness(?:\.app\/|\.exe\b|\s+Helper)/.test(line)
+    || /DeepSeekHarness/.test(line)
+    || /runtime\/cli\/bin\/dsh\b/.test(line)
+    || /@deepseek-ai\/dsh-desktop-host/.test(line);
+}
+
 export class DshChats implements ChatProvider {
   private readonly cachedOptions = new Map<string, Pick<ChatNewResult, "models" | "configOptions">>();
   private latestOptions?: Pick<ChatNewResult, "models" | "configOptions">;
@@ -838,7 +852,7 @@ export class DshChats implements ChatProvider {
             const cmdCheck = await execFileAsync("ps", ["-p", String(pid), "-o", "ppid=,command="], { timeout: 1_500 })
               .then(r => r.stdout)
               .catch(() => "");
-            if (/--profile\s+acp\b/.test(cmdCheck)) continue;
+            if (!isDeepSeekHarnessProcess(cmdCheck)) continue;
             try { process.kill(pid, "SIGTERM"); } catch {}
           }
         }
@@ -885,7 +899,7 @@ export class DshChats implements ChatProvider {
         }
         if (!holdsLock) continue;
         const cmdline = await readFile(`/proc/${name}/cmdline`, "utf8").catch(() => "");
-        if (/--profile[\s\0]+acp\b/.test(cmdline)) continue;
+        if (!isDeepSeekHarnessProcess(cmdline)) continue;
         try { process.kill(pid, "SIGTERM"); } catch {}
       }
       await delay(500);

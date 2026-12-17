@@ -300,11 +300,17 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "room-invite":
       Rooms.openInviteModal(dataset.room || "");
       break;
+    case "room-invite-save":
+      await Rooms.saveInviteModal();
+      break;
     case "room-remove-member":
       await Rooms.removeMember(dataset.room || "", dataset.user || "", dataset.name || "");
       break;
     case "room-task-create-open":
-      await Rooms.createRoomTask(dataset.room || "");
+      Rooms.openRoomTaskModal(dataset.room || "");
+      break;
+    case "room-task-create-save":
+      await Rooms.saveRoomTaskModal();
       break;
     case "room-task-claim":
       await Rooms.claimRoomTask(dataset.room || "", dataset.task || "");
@@ -319,7 +325,10 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       await Rooms.deleteRoom(dataset.room || "", dataset.name || "");
       break;
     case "room-rename-open":
-      await Rooms.renameRoom(dataset.room || "", dataset.name || "");
+      Rooms.openRoomRenameModal(dataset.room || "", dataset.name || "");
+      break;
+    case "room-rename-save":
+      await Rooms.saveRoomRenameModal();
       break;
 
     case "refresh-chats":

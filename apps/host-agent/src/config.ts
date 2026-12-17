@@ -178,9 +178,14 @@ export function agentPrefsPath(home = agentDeckHome()): string {
 }
 
 export function loadAgentPrefs(home = agentDeckHome()): AgentPrefs {
-  const value = readJson(agentPrefsPath(home));
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return value as AgentPrefs;
+  try {
+    const value = readJson(agentPrefsPath(home));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return value as AgentPrefs;
+  } catch (error) {
+    console.warn("Could not read agent-prefs.json; using defaults:", error instanceof Error ? error.message : String(error));
+    return {};
+  }
 }
 
 export function saveAgentPrefs(prefs: AgentPrefs, home = agentDeckHome()): void {

@@ -129,3 +129,60 @@ test("ProfileStore keeps tokens in memory only when OS encryption is unavailable
   expect(reopened.getSession("https://relay.example.com")).toBeUndefined();
   expect(reopened.list()[0]?.authenticated).toBe(false);
 });
+
+test("RelayClient coalesces concurrent 401 refreshes into a single refresh request", async () => {
+  const { RelayClient } = await import("../src/relay.ts");
+  const file = tempFile();
+  const store = new ProfileStore(file, fakeCrypto);
+  const user = { id: "u1", email: "user@example.com", displayName: "User", role: "user" as const };
+  store.saveSession("https://relay.example.com", "user@example.com", "User", user, {
+    accessToken: "old-access", refreshToken: "refresh-1", cookie: "c1",
+  });
+  const events: unknown[] = [];
+  const client = new RelayClient(store, event => events.push(event));
+  const internal = client as unknown as {
+    origin: string; accessToken: string; refreshToken: string; cookie: string; user: unknown;
+    request: (method: string, path: string) => Promise<Record<string, unknown>>;
+  };
+  internal.origin = "https://relay.example.com";
+  internal.accessToken = "old-access";
+  internal.refreshToken = "refresh-1";
+  internal.cookie = "c1";
+  internal.user = user;
+
+  let refreshCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    if (url.endsWith("/v1/auth/refresh")) {
+      refreshCount++;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return new Response(JSON.stringify({ accessToken: "new-access", refreshToken: "refresh-2", user }), {
+        status: 200, headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/hosts")) {
+      if (headers.get("authorization") === "Bearer new-access") {
+        return new Response(JSON.stringify({ hosts: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ error: { code: "unauthorized", message: "expired" } }), {
+        status: 401, headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const [first, second] = await Promise.all([
+      internal.request("GET", "/v1/hosts"),
+      internal.request("GET", "/v1/hosts"),
+    ]);
+    expect(first).toEqual({ hosts: [] });
+    expect(second).toEqual({ hosts: [] });
+    expect(refreshCount).toBe(1);
+    expect(events.some(event => (event as { type?: string }).type === "session-expired")).toBe(false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
