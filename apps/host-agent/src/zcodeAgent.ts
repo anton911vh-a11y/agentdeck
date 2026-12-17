@@ -138,17 +138,20 @@ export function findZcodeRuntimeBuiltin(
       .filter(entry => entry.isDirectory() && entry.name.startsWith(platformPrefix))
       .map(entry => join(root, entry.name));
   } catch { /* no runtime provider dir */ }
+  // Layout: provider/<platform>/<version>/endpoint-<id>/zcode-builtin.json
   const versions: Array<{ dir: string; version: string }> = [];
-  const collect = (dir: string, prefix = "") => {
+  const dirsOf = (dir: string): string[] => {
     try {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        if (prefix) versions.push({ dir: join(dir, entry.name), version: entry.name });
-        else collect(join(dir, entry.name), `${entry.name}/`);
-      }
-    } catch { /* ignore */ }
+      return readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(dir, entry.name));
+    } catch { return []; }
   };
-  for (const dir of platformDirs) collect(dir);
+  for (const platformDir of platformDirs) {
+    for (const versionDir of dirsOf(platformDir)) {
+      const version = versionDir.split(/[\\/]/).pop() ?? "";
+      const endpoints = dirsOf(versionDir);
+      for (const dir of endpoints.length ? endpoints : [versionDir]) versions.push({ dir, version });
+    }
+  }
   const matching = appVersion ? versions.filter(item => item.version === appVersion) : [];
   const pool = matching.length ? matching : versions;
   pool.sort((a, b) => compareAppVersions(b.version, a.version) || newestMtimeOfFile(b.dir) - newestMtimeOfFile(a.dir));
@@ -157,7 +160,7 @@ export function findZcodeRuntimeBuiltin(
     if (file) return file;
   }
   // Last resort: any builtin file under the runtime provider directory.
-  return newestBuiltinFile(root, 0, 4);
+  return newestBuiltinFile(root, 0, 6);
 }
 
 function newestBuiltinFile(dir: string, depth = 0, maxDepth = 4): string | undefined {
