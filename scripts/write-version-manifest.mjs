@@ -7,7 +7,9 @@ const gradle = readFileSync(join(root, "android/app/build.gradle.kts"), "utf8");
 const versionName = /versionName\s*=\s*"([^"]+)"/.exec(gradle)?.[1];
 const versionCode = Number(/versionCode\s*=\s*(\d+)/.exec(gradle)?.[1]);
 if (!versionName || !Number.isFinite(versionCode)) throw new Error("Could not read Android version from build.gradle.kts");
-const apkPath = join(root, "dist/agentdeck-debug.apk");
+const apkPath = [join(root, "dist/agentdeck.apk"), join(root, "dist/agentdeck-debug.apk")].find(path => existsSync(path));
+if (!apkPath) throw new Error("APK not found in dist/ (run scripts/build-apk.sh first)");
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const data = readFileSync(apkPath);
 const dist = join(root, "dist");
 const fileField = (name, field) => {
@@ -19,6 +21,7 @@ const fileField = (name, field) => {
 };
 const manifest = {
   appVersion: versionName,
+  channel: pkg.releaseChannel || "stable",
   versionCode,
   tag: "v" + versionName,
   githubRepo: "anton911vh-a11y/agentdeck",

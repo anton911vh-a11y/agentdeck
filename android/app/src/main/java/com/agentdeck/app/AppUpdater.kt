@@ -42,7 +42,8 @@ internal fun compareSemver(a: String, b: String): Int {
     return 0
 }
 
-internal fun parseGitHubRelease(json: JsonObject): UpdateRelease? {
+internal fun parseGitHubRelease(json: JsonObject, allowPrerelease: Boolean = false): UpdateRelease? {
+    if (!allowPrerelease && json.flag("prerelease")) return null
     val version = sanitizeVersionTag(json.str("tag_name").orEmpty()) ?: return null
     val assets = json["assets"].items().map { it.obj() }
     val apk = assets.firstOrNull {
@@ -59,6 +60,12 @@ internal fun parseGitHubRelease(json: JsonObject): UpdateRelease? {
         sha256 = sha,
         sizeBytes = apk.num("size"),
     )
+}
+
+internal fun parseGitHubReleases(raw: String, allowPrerelease: Boolean): List<UpdateRelease> {
+    val array = runCatching { wireJson.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonArray }.getOrNull()
+    val objects = array?.mapNotNull { it as? JsonObject } ?: listOfNotNull(parseJson(raw))
+    return objects.mapNotNull { parseGitHubRelease(it, allowPrerelease) }
 }
 
 internal fun parseGitHubVersionAssetUrl(json: JsonObject): String? =
@@ -109,10 +116,19 @@ internal class AppUpdater(
             }
             val githubJob = async {
                 runCatching {
-                    val raw = container.relay.fetchRawText("https://api.github.com/repos/$GITHUB_REPO/releases/latest")
-                    val obj = parseJson(raw) ?: return@runCatching null
-                    val release = parseGitHubRelease(obj) ?: return@runCatching null
+                    val allowPrerelease = UPDATE_CHANNEL == "alpha"
+                    // Alpha builds accept prereleases, so read the release list instead of releases/latest.
+                    val raw = container.relay.fetchRawText("https://api.github.com/repos/$GITHUB_REPO/releases?per_page=20")
+                    val releases = parseGitHubReleases(raw, allowPrerelease)
+                    val release = releases
+                        .filter { compareSemver(it.version, currentVersion) > 0 }
+                        .maxWithOrNull { x, y -> compareSemver(x.version, y.version) }
+                        ?: return@runCatching null
                     if (release.sha256 != null) return@runCatching release
+                    val array = runCatching { wireJson.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonArray }.getOrNull()
+                    val obj = (array?.mapNotNull { it as? JsonObject } ?: listOfNotNull(parseJson(raw)))
+                        .firstOrNull { sanitizeVersionTag(it.str("tag_name").orEmpty()) == release.version }
+                        ?: return@runCatching null
                     val versionUrl = parseGitHubVersionAssetUrl(obj) ?: return@runCatching null
                     val manifestRaw = container.relay.fetchRawText(versionUrl)
                     val manifestSha = parseJson(manifestRaw)?.str("apkSha256")?.lowercase()

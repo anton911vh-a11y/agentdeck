@@ -2,7 +2,7 @@ import WebSocket from "ws";
 import type { ProfileStore, SessionTokens } from "./store.ts";
 import type {
   AgentDraft, AgentInfo, AuthState, ChatOpenResult, ChatSummary, ClientEvent, HealthInfo, HostLogs, HostSummary,
-  PairingInfo, Room, RoomTeam, TaskInfo, User, WorkspaceBrowseResult,
+  PairingInfo, Room, RoomTeam, RoomTeamCatalog, TaskInfo, User, WorkspaceBrowseResult,
 } from "./shared.ts";
 import { normalizeOrigin } from "./utils.ts";
 
@@ -525,6 +525,11 @@ export class RelayClient {
   async setRoomTeam(roomId: string, team: RoomTeam): Promise<RoomTeam> {
     const data = await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/team`, team);
     return data.team as RoomTeam;
+  }
+
+  async getRoomCatalog(roomId: string): Promise<RoomTeamCatalog> {
+    const data = await this.request("GET", `/v1/rooms/${encodeURIComponent(roomId)}/catalog`);
+    return data.catalog as RoomTeamCatalog;
   }
 
   async roomCommand(roomId: string, cmd: string, payload: Record<string, unknown> = {}): Promise<unknown> {

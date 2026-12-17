@@ -348,9 +348,84 @@ export interface RoomInvitation {
   used: boolean;
 }
 
+export type RoomTeamActorKind = "user" | "host" | "agent";
+
+/** A team participant: a room user, one of their computers, or a single harness on such a computer. */
+export interface RoomTeamActor {
+  /** Canonical id: `user:<userId>`, `host:<hostId>` or `agent:<hostId>:<agentId>`. */
+  id: string;
+  kind: RoomTeamActorKind;
+  /** Human-readable label filled by the relay (user name, computer name, harness @ computer). */
+  label?: string;
+  /** Owner of the actor. For users it is the user themself; room membership is required. */
+  userId?: string;
+  /** Computer id for host/agent actors. */
+  hostId?: string;
+  /** Harness (host agent) id for agent actors. */
+  agentId?: string;
+  /** Model picked from the harness catalog. */
+  model?: string;
+  role?: "leader" | "member" | "expert";
+  skills?: string[];
+}
+
+/** Known models per harness id. Used to offer model choices for team actors. */
+export const HARNESS_MODEL_CATALOG: Record<string, { defaultModel?: string; models: string[] }> = {
+  dsh: { defaultModel: "deepseek-v4.1-flash", models: ["deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v4.1", "deepseek-flash"] },
+  antigravity: { defaultModel: "claude-sonnet-4.6", models: ["claude-sonnet-4.6", "gpt-6.2-sol", "gpt-6.2-astra", "GLM-5.3-Flash"] },
+  opencode: { defaultModel: "GLM-4.6", models: ["GLM-4.6", "GLM-5.3-Flash", "deepseek-v4.1-flash", "claude-sonnet-4.6"] },
+  zcode: { defaultModel: "GLM-5.3-Flash", models: ["GLM-5.4", "GLM-5.3", "GLM-5.3-Flash", "GLM-5.1", "GLM-5", "GLM-4.7", "GLM-4.6"] },
+  codex: { defaultModel: "gpt-6.2-sol", models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"] },
+  claude: { defaultModel: "claude-sonnet-4.6", models: ["claude-sonnet-4.6"] },
+  gemini: { defaultModel: "gemini-2.5-pro", models: ["gemini-2.5-pro", "gemini-2.5-flash"] },
+  multitool: { defaultModel: "GigaChat-4-Reasoning", models: ["GigaChat-4-Reasoning", "GigaChat 4", "GLM-5.3-Flash", "deepseek-v4.1-flash"] },
+};
+
+export function harnessModelCatalog(agentId: string): { defaultModel?: string; models: string[] } {
+  const entry = HARNESS_MODEL_CATALOG[agentId];
+  if (entry) return { ...entry, models: [...entry.models] };
+  return { models: [] };
+}
+
+export interface RoomTeamCatalogAgent {
+  id: string;
+  name: string;
+  kind: string;
+  version?: string;
+  models: string[];
+  defaultModel?: string;
+}
+
+export interface RoomTeamCatalogHost {
+  id: string;
+  name: string;
+  platform: string;
+  version: string;
+  online: boolean;
+  ownerId: string;
+  ownerName: string;
+  agents: RoomTeamCatalogAgent[];
+}
+
+export interface RoomTeamCatalogUser {
+  id: string;
+  displayName: string;
+  email: string;
+  role: RoomRole;
+  hosts: RoomTeamCatalogHost[];
+}
+
+/** Everything a room member may add to the room team: members, their computers and harnesses. */
+export interface RoomTeamCatalog {
+  roomId: string;
+  users: RoomTeamCatalogUser[];
+}
+
 export interface RoomTeam {
   mode: RoomTeamMode;
   leader?: string;
+  /** Selected team actors: users, their computers and individual harnesses with models. */
+  members?: RoomTeamActor[];
   subordinates?: Array<string | { harness: string; ids?: string[] }>;
   experts?: Record<string, string>;
   autoFallback?: boolean;

@@ -139,6 +139,21 @@ class ChatCatalogTest {
         assertEquals("GitHub", gh.source)
         assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", gh.sha256)
 
+        val preJson = parseJson("""
+            {"tag_name":"v0.0.30","prerelease":true,"assets":[{"name":"agentdeck.apk","browser_download_url":"https://example.com/app.apk","size":10,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}
+        """.trimIndent())!!
+        assertNull("prerelease is hidden for stable channel", parseGitHubRelease(preJson))
+        assertEquals("0.0.30", parseGitHubRelease(preJson, allowPrerelease = true)?.version)
+        val list = parseGitHubReleases("""
+            [
+              {"tag_name":"v0.0.30","prerelease":true,"assets":[{"name":"agentdeck.apk","browser_download_url":"https://example.com/a.apk","size":10,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]},
+              {"tag_name":"v0.0.24","prerelease":false,"assets":[{"name":"agentdeck.apk","browser_download_url":"https://example.com/b.apk","size":10,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}
+            ]
+        """.trimIndent(), allowPrerelease = true)
+        assertEquals(listOf("0.0.30", "0.0.24"), list.map { it.version })
+        assertTrue("prerelease skipped for stable channel", parseGitHubReleases("[{\"tag_name\":\"v0.0.30\",\"prerelease\":true,\"assets\":[]}]", allowPrerelease = false).isEmpty())
+        assertEquals("alpha", UPDATE_CHANNEL)
+
         val srv = parseServerVersion(parseJson("""{"appVersion":"0.0.7","apkUrl":"/download/agentdeck.apk","apkSize":999}""")!!, "https://relay.example.com:8444")!!
         assertEquals("0.0.7", srv.version)
         assertEquals("https://relay.example.com:8444/download/agentdeck.apk", srv.downloadUrl)

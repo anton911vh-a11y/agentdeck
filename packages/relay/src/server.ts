@@ -42,9 +42,9 @@ export interface RelayOptions {
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.24";
+const APP_VERSION = process.env.APP_VERSION || "0.0.30";
 const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
-const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 24;
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 30;
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -138,7 +138,7 @@ export async function createRelayServer(options: RelayOptions) {
   let origin = options.publicUrl ? publicOrigin(options.publicUrl) : undefined;
   const store = new Store(options.dataDir, options.secret);
   const tasks = new Tasks(store);
-  const rooms = new Rooms(store);
+  const rooms = new Rooms(store, id => Boolean(tunnels.get(id)?.online));
   const limits = new RateLimits();
   const notifier = options.notifier ?? new Notifier();
   const tunnels = new Map<string, Tunnel>();
@@ -673,7 +673,18 @@ export async function createRelayServer(options: RelayOptions) {
       }
       if (suffix === "team") {
         if (method === "GET") return json(res, 200, { team: rooms.getTeam(roomId, user.id) });
-        if (method === "POST") return json(res, 200, { team: rooms.updateTeam(roomId, user.id, await readBody(req)) });
+        if (method === "POST") {
+          const team = rooms.updateTeam(roomId, user.id, await readBody(req));
+          // Keep the host-side room registry in sync when the room computer is online.
+          try {
+            const { roomCommand } = roomService(roomId);
+            void roomCommand("rooms.team.set", { team }).catch(() => undefined);
+          } catch { /* host offline or not bound */ }
+          return json(res, 200, { team });
+        }
+      }
+      if (suffix === "catalog" && method === "GET") {
+        return json(res, 200, { catalog: rooms.catalog(roomId, user.id) });
       }
       if (suffix === "tasks" && method === "GET") {
         const { roomCommand } = roomService(roomId);

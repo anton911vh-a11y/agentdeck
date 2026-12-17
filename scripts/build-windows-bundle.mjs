@@ -64,11 +64,12 @@ try {
   chmodSync(linuxInstallerOut, 0o755);
 
   const sha256File = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-  const apkPath = join(distDir, "agentdeck-debug.apk");
+  const apkPath = join(distDir, "agentdeck.apk");
   const hasApk = existsSync(apkPath);
 
   const manifest = {
     appVersion,
+    channel: rootPkg.releaseChannel || "stable",
     versionCode,
     tag: `v${appVersion}`,
     githubRepo: "anton911vh-a11y/agentdeck",

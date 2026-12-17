@@ -96,7 +96,8 @@ function tunnelHeaders(host: PairingClaimResponse) {
 }
 
 async function fakeHost(env: Setup, host: PairingClaimResponse,
-  handle: (frame: TunnelFrame, send: (frame: TunnelFrame) => void) => void = () => {}) {
+  handle: (frame: TunnelFrame, send: (frame: TunnelFrame) => void) => void = () => {},
+  helloAgents?: unknown[]) {
   const ws = connect(env, "/v1/tunnel", tunnelHeaders(host));
   const send = (frame: TunnelFrame) => ws.send(JSON.stringify(frame));
   const hello = new Promise<TunnelFrame>(resolve => {
@@ -109,7 +110,7 @@ async function fakeHost(env: Setup, host: PairingClaimResponse,
   });
   await once(ws, "open");
   send({ type: "hello", hostId: host.hostId, version: meta.version,
-    host: { ...meta, agents: [{ ...agent, kind: "acp", status: "running", builtin: true }], allowedWorkspaces: [] } });
+    host: { ...meta, agents: helloAgents ?? [{ ...agent, kind: "acp", status: "running", builtin: true }], allowedWorkspaces: [] } });
   expect(await hello).toMatchObject({ type: "hello-ok", uiMountBase: `/ui/${host.hostId}/` });
   return { ws, send };
 }
@@ -526,12 +527,12 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.24" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.30" });
 
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.24", versionCode: 24, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.30", versionCode: 30, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
@@ -704,6 +705,90 @@ describe("relay API and tunnel", () => {
 
     const listed = await env.api("/v1/rooms", "GET", undefined, owner.accessToken);
     expect((await body<{ rooms: Array<{ id: string }> }>(listed)).rooms.map(row => row.id)).toContain(room.id);
+  });
+
+  it("builds a room team from members, their computers and harnesses with models", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const ownerHost = await env.pair(owner.accessToken);
+    const zcodeAgent = { id: "zcode", name: "ZCode", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true };
+    const dshAgent = { id: "dsh", name: "DeepSeek Harness", kind: "acp", capabilities: { acp: true, chat: true }, status: "stopped", builtin: true };
+    await fakeHost(env, ownerHost, undefined, [zcodeAgent, dshAgent]);
+    const friendRes = await env.api("/v1/admin/users", "POST", { email: "friend@example.com", displayName: "Friend" }, owner.accessToken);
+    expect(friendRes.status).toBe(201);
+    const friend = await body<{ user: { id: string; email: string }; password: string }>(friendRes);
+    const friendLogin = await body<AuthResponse>(await env.api("/v1/auth/login", "POST", { email: friend.user.email, password: friend.password }));
+    const friendHost = await env.pair(friendLogin.accessToken);
+    await fakeHost(env, friendHost, undefined, [{ id: "codex", name: "Codex", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true }]);
+    const stranger = await env.register({ email: "stranger@example.com", password: "example password", displayName: "Stranger" });
+    const strangerHost = await env.pair(stranger.accessToken);
+
+    const created = await env.api("/v1/rooms", "POST", { name: "Team room", projectPath: "/work", hostIds: [ownerHost.hostId] }, owner.accessToken);
+    const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+    expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: friend.user.id }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${roomId}/join`, "POST", {}, friendLogin.accessToken)).status).toBe(200);
+
+    const catalogRes = await env.api(`/v1/rooms/${roomId}/catalog`, "GET", undefined, owner.accessToken);
+    expect(catalogRes.status).toBe(200);
+    const catalog = (await body<{ catalog: any }>(catalogRes)).catalog;
+    const ownerEntry = catalog.users.find((u: any) => u.id === owner.user.id);
+    expect(ownerEntry).toBeTruthy();
+    const ownerZcode = ownerEntry.hosts[0].agents.find((a: any) => a.id === "zcode");
+    expect(ownerZcode.defaultModel).toBe("GLM-5.3-Flash");
+    expect(ownerZcode.models).toContain("GLM-5.3-Flash");
+    expect(ownerEntry.hosts[0].online).toBe(true);
+    const friendEntry = catalog.users.find((u: any) => u.id === friend.user.id);
+    expect(friendEntry.hosts[0].agents.map((a: any) => a.id)).toEqual(["codex"]);
+    expect(catalog.users.some((u: any) => u.id === stranger.user.id)).toBe(false);
+
+    const zcodeActor = `agent:${ownerHost.hostId}:zcode`;
+    const codexActor = `agent:${friendHost.hostId}:codex`;
+    const saved = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", leader: zcodeActor,
+      members: [
+        { kind: "user", userId: friend.user.id },
+        { kind: "host", hostId: ownerHost.hostId },
+        { kind: "agent", hostId: ownerHost.hostId, agentId: "zcode" },
+        { kind: "agent", hostId: friendHost.hostId, agentId: "codex", model: "gpt-6.2-astra" },
+      ],
+    }, owner.accessToken);
+    expect(saved.status).toBe(200);
+    const team = (await body<{ team: any }>(saved)).team;
+    expect(team.members).toHaveLength(4);
+    expect(team.members.find((m: any) => m.id === zcodeActor)).toMatchObject({
+      kind: "agent", agentId: "zcode", model: "GLM-5.3-Flash", userId: owner.user.id, label: "ZCode · Test Mac", role: "leader",
+    });
+    expect(team.members.find((m: any) => m.id === codexActor)).toMatchObject({
+      kind: "agent", agentId: "codex", model: "gpt-6.2-astra", userId: friend.user.id,
+    });
+    expect(team.members.find((m: any) => m.id === `user:${friend.user.id}`)).toMatchObject({ kind: "user", label: "Friend" });
+    expect(team.members.find((m: any) => m.id === `host:${ownerHost.hostId}`)).toMatchObject({ kind: "host", label: "Test Mac" });
+    expect(team.leader).toBe(zcodeActor);
+
+    const fetched = await env.api(`/v1/rooms/${roomId}/team`, "GET", undefined, owner.accessToken);
+    expect((await body<{ team: any }>(fetched)).team.members).toHaveLength(4);
+
+    // Strangers cannot contribute a computer or user to the team.
+    const foreignHost = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", members: [{ kind: "host", hostId: strangerHost.hostId }],
+    }, owner.accessToken);
+    expect(foreignHost.status).toBe(403);
+    const foreignUser = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", members: [{ kind: "user", userId: stranger.user.id }],
+    }, owner.accessToken);
+    expect(foreignUser.status).toBe(403);
+    // Unknown harnesses and leaders outside the team are rejected.
+    const unknownAgent = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", members: [{ kind: "agent", hostId: ownerHost.hostId, agentId: "nope" }],
+    }, owner.accessToken);
+    expect(unknownAgent.status).toBe(400);
+    const badLeader = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", leader: codexActor, members: [{ kind: "user", userId: friend.user.id }],
+    }, owner.accessToken);
+    expect(badLeader.status).toBe(400);
+    // Only room administrators can change the team.
+    const memberTry = await env.api(`/v1/rooms/${roomId}/team`, "POST", { mode: "manual", members: [] }, friendLogin.accessToken);
+    expect(memberTry.status).toBe(403);
   });
 
   it("removes a deleted user's rooms and their memberships/invitations in other rooms", async () => {

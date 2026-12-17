@@ -1,4 +1,7 @@
-import type { Room, RoomMember, RoomTeam, WorkspaceBrowseResult } from "../shared.ts";
+import type {
+  Room, RoomMember, RoomTeam, RoomTeamActor, RoomTeamCatalog, RoomTeamCatalogAgent, RoomTeamCatalogHost,
+  RoomTeamCatalogUser, WorkspaceBrowseResult,
+} from "../shared.ts";
 import { api, esc, friendlyError, hooks, S, showToast, fmtDateTime } from "./state.ts";
 
 function roleLabel(role: string): string {
@@ -19,15 +22,71 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+export function teamActorId(kind: RoomTeamActor["kind"], ref: { userId?: string; hostId?: string; agentId?: string }): string {
+  if (kind === "user") return `user:${ref.userId ?? ""}`;
+  if (kind === "host") return `host:${ref.hostId ?? ""}`;
+  return `agent:${ref.hostId ?? ""}:${ref.agentId ?? ""}`;
+}
+
+function actorKindLabel(kind: RoomTeamActor["kind"]): string {
+  return kind === "user" ? "Пользователь" : kind === "host" ? "Компьютер" : "Харнес";
+}
+
+function actorKindIcon(kind: RoomTeamActor["kind"]): string {
+  return kind === "user" ? "👤" : kind === "host" ? "🖥" : "⚙";
+}
+
 function teamSummary(team: RoomTeam | null): string {
   const t = team;
-  if (!t) return "Команда не настроена";
+  if (!t) return "Команда не собрана";
+  const list = t.members || [];
+  if (list.length) {
+    const leader = list.find(member => member.id === t.leader || member.role === "leader");
+    const users = list.filter(member => member.kind === "user").length;
+    const hosts = list.filter(member => member.kind === "host").length;
+    const agents = list.filter(member => member.kind === "agent").length;
+    const parts: string[] = [];
+    if (users) parts.push(plural(users, "пользователь", "пользователя", "пользователей"));
+    if (hosts) parts.push(plural(hosts, "компьютер", "компьютера", "компьютеров"));
+    if (agents) parts.push(plural(agents, "харнес", "харнеса", "харнесов"));
+    return `${t.mode === "auto" ? "Авто" : "Ручной"}${leader ? ` · лидер: ${leader.label || leader.id}` : ""}${parts.length ? ` · ${parts.join(", ")}` : ""}`;
+  }
   if (t.mode === "auto") {
     const experts = t.experts ? Object.entries(t.experts).map(([s, a]) => `${s} → ${a}`).join(", ") : "";
     return `Авто · старший: ${t.leader ?? "—"}${experts ? ` · эксперты: ${experts}` : ""}`;
   }
   const subs = Array.isArray(t.subordinates) ? t.subordinates.map(s => typeof s === "string" ? s : s.harness).join(", ") : "";
   return `Ручной · старший: ${t.leader ?? "—"}${subs ? ` · подчинённые: ${subs}` : ""}`;
+}
+
+function teamActorRow(actor: RoomTeamActor, leaderId: string | undefined): string {
+  const isLeader = actor.id === leaderId || actor.role === "leader";
+  return `
+    <div class="agent-row">
+      <div class="agent-icon">${actorKindIcon(actor.kind)}</div>
+      <div class="agent-main">
+        <div class="agent-name">${esc(actor.label || actor.id)}${isLeader ? ' <span class="pill blue">Лидер</span>' : ""}</div>
+        <div class="agent-sub">${esc(actorKindLabel(actor.kind))}${actor.model ? ` · модель ${esc(actor.model)}` : ""}${actor.hostId && actor.kind === "agent" ? ` · компьютер ${esc(actor.hostId)}` : ""}</div>
+      </div>
+    </div>`;
+}
+
+function teamCardHtml(room: Room, team: RoomTeam | null): string {
+  const members = team?.members || [];
+  const list = members.length
+    ? members.map(actor => teamActorRow(actor, team?.leader)).join("")
+    : `<div class="muted small">Команда не собрана. Добавьте пользователей комнаты, их компьютеры или отдельные харнесы с моделями — и назначайте команде задачи.</div>`;
+  return `
+    <div class="card" style="margin-bottom:14px">
+      <div class="card-head">
+        <div>
+          <h2 style="font-size:13px">Команда комнаты</h2>
+          <p>${esc(teamSummary(team))}</p>
+        </div>
+        <button class="btn small primary" type="button" data-action="room-team-open" data-room="${esc(room.id)}">Настроить команду</button>
+      </div>
+      <div class="stack">${list}</div>
+    </div>`;
 }
 
 function memberRow(member: RoomMember, room: Room): string {
@@ -390,7 +449,7 @@ export function roomDetailHtml(): string {
         </div>
       </div>
     </div>
-    <div class="info-box" style="margin-bottom:12px">Команда: ${esc(teamSummary(d.team))}</div>
+    ${teamCardHtml(room, d.team ?? room.team)}
     <div class="row" style="gap:14px;align-items:flex-start">
       <div class="card grow" style="min-width:260px">
         <div class="card-head"><div><h2 style="font-size:13px">Участники</h2><p>${plural(room.members?.length ?? 0, "участник", "участника", "участников")}</p></div></div>
@@ -472,8 +531,15 @@ export async function removeMember(roomId: string, userId: string, name: string)
 
 export function openRoomTaskModal(roomId: string): void {
   if (!roomId) return;
-  S.roomTaskModal = { roomId, title: "", busy: false, error: "" };
+  S.roomTaskModal = { roomId, title: "", assignee: "", busy: false, error: "" };
   hooks.renderModal();
+}
+
+function roomTeamMembers(roomId: string): RoomTeamActor[] {
+  const detail = S.roomDetail?.room?.id === roomId ? S.roomDetail : null;
+  const room = detail?.room || S.rooms.find(item => item.id === roomId);
+  const team = detail?.team || room?.team || null;
+  return team?.members || [];
 }
 
 export function roomTaskModalHtml(): string {
@@ -487,6 +553,15 @@ export function roomTaskModalHtml(): string {
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
         <label class="field"><span>Текст задачи</span><textarea id="room-task-title" data-field="room-task-title" rows="3" spellcheck="false">${esc(m.title)}</textarea></label>
+        ${(() => {
+          const members = roomTeamMembers(m.roomId);
+          if (!members.length) return "";
+          const options = members.map(actor => `<option value="${esc(actor.id)}" ${actor.id === m.assignee ? "selected" : ""}>${esc(actor.label || actor.id)}${actor.model ? ` · ${esc(actor.model)}` : ""}</option>`).join("");
+          return `<label class="field"><span>Исполнитель из команды</span>
+            <select id="room-task-assignee" data-field="room-task-assignee" data-change="room-task-assignee">
+              <option value="">Не назначен</option>${options}
+            </select></label>`;
+        })()}
         ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
         <div class="modal-actions">
           <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
@@ -501,12 +576,14 @@ export async function saveRoomTaskModal(): Promise<void> {
   if (!m || m.busy) return;
   const input = (document.querySelector("[data-field=room-task-title]") || document.querySelector("#room-task-title")) as HTMLTextAreaElement | null;
   m.title = (input?.value ?? m.title).trim();
+  const assigneeSelect = (document.querySelector("[data-field=room-task-assignee]") || document.querySelector("#room-task-assignee")) as HTMLSelectElement | null;
+  if (assigneeSelect) m.assignee = assigneeSelect.value;
   if (!m.title) { m.error = "Введите текст задачи"; hooks.renderModal(); return; }
   m.busy = true;
   m.error = "";
   hooks.renderModal();
   try {
-    await api.roomCommand(m.roomId, "rooms.tasks.create", { title: m.title });
+    await api.roomCommand(m.roomId, "rooms.tasks.create", { title: m.title, ...(m.assignee ? { assignee: m.assignee } : {}) });
     if (S.roomTaskModal === m) S.roomTaskModal = null;
     hooks.renderModal();
     showToast("Задача создана");
@@ -617,4 +694,302 @@ export function closeRoomDetail(): void {
   S.selectedRoomId = "";
   S.roomDetail = null;
   hooks.render();
+}
+
+/* ------------------------------------------------------------------ */
+/* Room team editor: users, their computers and harnesses with models  */
+/* ------------------------------------------------------------------ */
+
+function catalogAgent(catalog: RoomTeamCatalog | null, hostId: string, agentId: string):
+  { user: RoomTeamCatalogUser; host: RoomTeamCatalogHost; agent: RoomTeamCatalogAgent } | null {
+  if (!catalog) return null;
+  for (const user of catalog.users) {
+    for (const host of user.hosts) {
+      if (host.id !== hostId) continue;
+      const agent = host.agents.find(item => item.id === agentId);
+      if (agent) return { user, host, agent };
+    }
+  }
+  return null;
+}
+
+function catalogHost(catalog: RoomTeamCatalog | null, hostId: string):
+  { user: RoomTeamCatalogUser; host: RoomTeamCatalogHost } | null {
+  if (!catalog) return null;
+  for (const user of catalog.users) {
+    const host = user.hosts.find(item => item.id === hostId);
+    if (host) return { user, host };
+  }
+  return null;
+}
+
+function catalogUser(catalog: RoomTeamCatalog | null, userId: string): RoomTeamCatalogUser | null {
+  return catalog?.users.find(item => item.id === userId) || null;
+}
+
+function enrichTeamActor(actor: RoomTeamActor, catalog: RoomTeamCatalog | null): RoomTeamActor {
+  if (actor.kind === "user") {
+    const user = catalogUser(catalog, actor.userId || actor.id.replace(/^user:/, ""));
+    return user ? { ...actor, label: user.displayName, userId: user.id } : actor;
+  }
+  if (actor.kind === "host") {
+    const found = catalogHost(catalog, actor.hostId || actor.id.replace(/^host:/, ""));
+    return found ? { ...actor, label: found.host.name, userId: found.user.id } : actor;
+  }
+  const found = catalogAgent(catalog, actor.hostId || "", actor.agentId || "");
+  if (!found) return actor;
+  const defaultModel = found.agent.defaultModel || found.agent.models[0];
+  return {
+    ...actor,
+    label: `${found.agent.name} · ${found.host.name}`,
+    userId: found.user.id,
+    ...(actor.model ? {} : defaultModel ? { model: defaultModel } : {}),
+  };
+}
+
+export function openRoomTeamModal(roomId: string): void {
+  if (!roomId) return;
+  const detail = S.roomDetail?.room?.id === roomId ? S.roomDetail : null;
+  const room = detail?.room || S.rooms.find(item => item.id === roomId);
+  const team = detail?.team || room?.team || null;
+  S.roomTeamModal = {
+    roomId,
+    roomName: room?.name || "Комната",
+    catalog: null,
+    loading: true,
+    busy: false,
+    error: "",
+    mode: team?.mode === "auto" ? "auto" : "manual",
+    leader: team?.leader || "",
+    members: (team?.members || []).map(actor => ({ ...actor })),
+  };
+  hooks.renderModal();
+  void loadRoomTeamCatalog();
+}
+
+async function loadRoomTeamCatalog(): Promise<void> {
+  const m = S.roomTeamModal;
+  if (!m) return;
+  try {
+    const catalog = await api.getRoomCatalog(m.roomId);
+    if (S.roomTeamModal !== m) return;
+    m.catalog = catalog;
+    m.loading = false;
+    m.members = m.members.map(actor => enrichTeamActor(actor, catalog));
+    // Drop stale refs that are no longer part of the room catalog.
+    m.members = m.members.filter(actor => teamActorExists(catalog, actor));
+    if (m.leader && !m.members.some(actor => actor.id === m.leader)) m.leader = "";
+  } catch (error) {
+    if (S.roomTeamModal !== m) return;
+    m.loading = false;
+    m.error = friendlyError(error);
+  }
+  hooks.renderModal();
+}
+
+function teamActorExists(catalog: RoomTeamCatalog | null, actor: RoomTeamActor): boolean {
+  if (!catalog) return true;
+  if (actor.kind === "user") return Boolean(catalogUser(catalog, actor.userId || actor.id.replace(/^user:/, "")));
+  if (actor.kind === "host") return Boolean(catalogHost(catalog, actor.hostId || actor.id.replace(/^host:/, "")));
+  return Boolean(catalogAgent(catalog, actor.hostId || "", actor.agentId || ""));
+}
+
+export function toggleTeamActor(kind: RoomTeamActor["kind"], ref: { userId?: string; hostId?: string; agentId?: string }): void {
+  const m = S.roomTeamModal;
+  if (!m || !m.catalog) return;
+  const id = teamActorId(kind, ref);
+  const existing = m.members.findIndex(actor => actor.id === id);
+  if (existing >= 0) {
+    m.members.splice(existing, 1);
+    if (m.leader === id) m.leader = "";
+    hooks.renderModal();
+    return;
+  }
+  let actor: RoomTeamActor | null = null;
+  if (kind === "user") {
+    const user = catalogUser(m.catalog, ref.userId || "");
+    if (user) actor = { id, kind: "user", userId: user.id, label: user.displayName, role: "member" };
+  } else if (kind === "host") {
+    const found = catalogHost(m.catalog, ref.hostId || "");
+    if (found) actor = { id, kind: "host", hostId: found.host.id, userId: found.user.id, label: found.host.name, role: "member" };
+  } else {
+    const found = catalogAgent(m.catalog, ref.hostId || "", ref.agentId || "");
+    if (found) {
+      const model = found.agent.defaultModel || found.agent.models[0] || found.agent.id;
+      actor = {
+        id, kind: "agent", hostId: found.host.id, agentId: found.agent.id, userId: found.user.id,
+        label: `${found.agent.name} · ${found.host.name}`, model, role: "member",
+      };
+    }
+  }
+  if (!actor) return;
+  m.members.push(actor);
+  if (!m.leader) m.leader = actor.id;
+  hooks.renderModal();
+}
+
+export function setRoomTeamMode(mode: "manual" | "auto"): void {
+  const m = S.roomTeamModal;
+  if (!m) return;
+  m.mode = mode === "auto" ? "auto" : "manual";
+  hooks.renderModal();
+}
+
+export function setRoomTeamLeader(actorId: string): void {
+  const m = S.roomTeamModal;
+  if (!m) return;
+  m.leader = m.members.some(actor => actor.id === actorId) ? actorId : "";
+  hooks.renderModal();
+}
+
+export function setRoomTeamActorModel(actorId: string, model: string): void {
+  const m = S.roomTeamModal;
+  if (!m) return;
+  const actor = m.members.find(item => item.id === actorId);
+  if (actor) actor.model = model.trim();
+  hooks.renderModal();
+}
+
+function teamToggleButton(label: string, action: string, selected: boolean, data: string): string {
+  return `<button class="btn tiny ${selected ? "ok" : ""}" type="button" data-action="${action}" ${data} ${selected ? "title=\"Убрать из команды\"" : "title=\"Добавить в команду\""}>${selected ? "В команде" : label}</button>`;
+}
+
+export function roomTeamModalHtml(): string {
+  const m = S.roomTeamModal;
+  if (!m) return "";
+  const selectedIds = new Set(m.members.map(actor => actor.id));
+  const actorBadge = (id: string): string => selectedIds.has(id) ? '<span class="pill blue">в команде</span>' : "";
+  const usersHtml = (m.catalog?.users || []).map(user => {
+    const userId = teamActorId("user", { userId: user.id });
+    const hostsHtml = user.hosts.length
+      ? user.hosts.map(host => {
+          const hostId = teamActorId("host", { hostId: host.id });
+          const agentsHtml = host.agents.length
+            ? host.agents.map((agent: RoomTeamCatalogAgent) => {
+                const agentActorId = teamActorId("agent", { hostId: host.id, agentId: agent.id });
+                const selectedMember = m.members.find(actor => actor.id === agentActorId);
+                const models = agent.models.length ? agent.models : (selectedMember?.model ? [selectedMember.model] : []);
+                const currentModel = selectedMember?.model || agent.defaultModel || models[0] || "";
+                const modelOptions = [...new Set([...(currentModel ? [currentModel] : []), ...models])]
+                  .map(model => `<option value="${esc(model)}" ${model === currentModel ? "selected" : ""}>${esc(model)}</option>`).join("");
+                return `
+                  <div class="agent-row" style="margin-left:14px">
+                    <div class="agent-icon">⚙</div>
+                    <div class="agent-main">
+                      <div class="agent-name">${esc(agent.name)} <span class="pill">${esc(agent.kind)}</span>${agent.version ? ` <span class="muted small">${esc(agent.version)}</span>` : ""} ${actorBadge(agentActorId)}</div>
+                      <div class="agent-sub">${models.length ? "Модели: " + esc(models.join(", ")) : "Модели не заданы"}</div>
+                    </div>
+                    <div class="row" style="gap:6px;flex-wrap:nowrap">
+                      ${selectedMember && models.length ? `<select data-change="room-team-model" data-actor="${esc(agentActorId)}" title="Модель" style="max-width:190px">${modelOptions}</select>` : ""}
+                      ${teamToggleButton("Харнес", "room-team-toggle-agent", selectedIds.has(agentActorId),
+                        `data-kind="agent" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}"`)}
+                    </div>
+                  </div>`;
+              }).join("")
+            : '<div class="muted small" style="margin-left:14px">На этом компьютере харнесы не найдены</div>';
+          return `
+            <div class="card" style="padding:10px 12px;margin:6px 0 6px 12px">
+              <div class="row between" style="gap:8px">
+                <div class="row" style="gap:8px">
+                  <span>🖥</span>
+                  <b style="font-size:13px">${esc(host.name)}</b>
+                  <span class="pill ${host.online ? "ok" : ""}">${host.online ? "В сети" : "Не в сети"}</span>
+                  <span class="muted small">${esc(host.platform || "")}${host.version ? " · " + esc(host.version) : ""}</span>
+                  ${actorBadge(hostId)}
+                </div>
+                ${teamToggleButton("Компьютер", "room-team-toggle-host", selectedIds.has(hostId), `data-kind="host" data-host="${esc(host.id)}"`)}
+              </div>
+              <div class="stack" style="margin-top:8px">${agentsHtml}</div>
+            </div>`;
+        }).join("")
+      : '<div class="muted small" style="margin-left:12px">У пользователя нет подключённых компьютеров</div>';
+    return `
+      <div class="card" style="padding:12px 14px;margin-bottom:10px">
+        <div class="row between" style="gap:8px">
+          <div class="row" style="gap:8px">
+            <div class="agent-icon">👤</div>
+            <div>
+              <div class="agent-name">${esc(user.displayName)} <span class="pill ${user.role === "owner" ? "blue" : ""}">${esc(roleLabel(user.role))}</span> ${actorBadge(userId)}</div>
+              <div class="agent-sub">${esc(user.email)}</div>
+            </div>
+          </div>
+          ${teamToggleButton("Пользователь", "room-team-toggle-user", selectedIds.has(userId), `data-kind="user" data-user="${esc(user.id)}"`)}
+        </div>
+        ${hostsHtml}
+      </div>`;
+  }).join("");
+  const leaderOptions = m.members.map(actor => (
+    `<option value="${esc(actor.id)}" ${actor.id === m.leader ? "selected" : ""}>${esc(actor.label || actor.id)}${actor.kind === "agent" && actor.model ? ` · ${esc(actor.model)}` : ""}</option>`
+  )).join("");
+  return `
+    <div class="modal-backdrop">
+      <div class="modal wide" data-modal="true">
+        <div class="modal-head">
+          <div>
+            <h2>Команда комнаты · ${esc(m.roomName)}</h2>
+            <p>Добавьте пользователей комнаты, их компьютеры или отдельные харнесы с моделями и выберите лидера команды.</p>
+          </div>
+          <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn small ${m.mode === "manual" ? "primary" : ""}" type="button" data-action="room-team-mode" data-mode="manual" ${m.busy ? "disabled" : ""}>Ручной состав</button>
+          <button class="btn small ${m.mode === "auto" ? "primary" : ""}" type="button" data-action="room-team-mode" data-mode="auto" ${m.busy ? "disabled" : ""}>Авто</button>
+          <span class="muted small">${m.mode === "auto" ? "Авто: компьютер комнаты сам назначит лидера и экспертов из установленных харнесов." : "Ручной: состав и лидера выбираете вы."}</span>
+        </div>
+        ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
+        ${m.loading ? '<div class="muted small" style="padding:8px 0">Загружаем пользователей, компьютеры и харнесы…</div>' : usersHtml || '<div class="empty">В комнате пока нет пользователей с компьютерами</div>'}
+        <div class="card" style="padding:12px 14px;margin-top:10px">
+          <div class="row between" style="gap:10px">
+            <div>
+              <b style="font-size:13px">Лидер команды</b>
+              <div class="muted small">${plural(m.members.length, "участник", "участника", "участников")} в команде</div>
+            </div>
+            <select id="room-team-leader" data-change="room-team-leader" style="max-width:320px" ${m.members.length ? "" : "disabled"}>
+              <option value="" ${m.leader ? "" : "selected"}>Не выбран</option>
+              ${leaderOptions}
+            </select>
+          </div>
+          ${m.members.length ? `<div class="stack" style="margin-top:10px">${m.members.map(actor => teamActorRow(actor, m.leader)).join("")}</div>` : ""}
+        </div>
+        <div class="modal-actions">
+          <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
+          <button class="btn small primary" type="button" data-action="room-team-save" ${m.busy || m.loading ? "disabled" : ""}>${m.busy ? "Сохраняем…" : "Сохранить команду"}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+export async function saveRoomTeamModal(): Promise<void> {
+  const m = S.roomTeamModal;
+  if (!m || m.busy) return;
+  m.busy = true;
+  m.error = "";
+  hooks.renderModal();
+  try {
+    const members = m.members.map(actor => ({
+      ...actor,
+      role: actor.id === m.leader ? "leader" as const : "member" as const,
+    }));
+    const team: RoomTeam = {
+      mode: m.mode,
+      ...(m.leader ? { leader: m.leader } : {}),
+      members,
+      autoFallback: false,
+    };
+    const saved = await api.setRoomTeam(m.roomId, team);
+    if (S.roomTeamModal === m) S.roomTeamModal = null;
+    hooks.renderModal();
+    showToast("Команда комнаты сохранена");
+    if (S.roomDetail?.room?.id === m.roomId) {
+      S.roomDetail.team = saved;
+      hooks.render();
+      await openRoom(m.roomId);
+    }
+  } catch (error) {
+    if (S.roomTeamModal === m) {
+      m.busy = false;
+      m.error = friendlyError(error);
+      hooks.renderModal();
+    }
+  }
 }

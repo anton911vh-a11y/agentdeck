@@ -36,6 +36,8 @@ interface RoomTeam {
   leader: string | null;
   subordinates: string[];
   experts: Record<string, string>;
+  members?: Array<Record<string, unknown>>;
+  autoFallback?: boolean;
 }
 
 export class RoomSpace {
@@ -160,8 +162,9 @@ export class RoomSpace {
   async createTask(payload: Record<string, unknown>): Promise<{ taskId: string; title: string }> {
     await this.ensure();
     const title = string(payload.title ?? payload.prompt, "title");
+    const assignee = optionalString(payload.assignee, "assignee") ?? null;
     const id = `rtask-${String(Date.now()).slice(-6)}`;
-    const rec = { id, title, scope: "room", status: "open", createdAt: Date.now(), assignee: null, attempts: 0, maxAttempts: 3, dependsOn: [] as string[] };
+    const rec = { id, title, scope: "room", status: "open", createdAt: Date.now(), assignee, attempts: 0, maxAttempts: 3, dependsOn: [] as string[] };
     await writeFile(this.path("tasks", "queue.jsonl"), JSON.stringify(rec) + "\n", { flag: "a" });
     await this.writeJsonAtomic(this.path("tasks", `${id}.json`), { ...rec, spec: title, result: null });
     await this.appendEvent("task.created", "system", id, { title });

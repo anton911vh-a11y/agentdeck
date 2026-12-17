@@ -1,6 +1,7 @@
 import type {
   AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
-  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomTeam, TaskInfo, WorkspaceBrowseResult,
+  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomTeam, RoomTeamActor, RoomTeamCatalog,
+  TaskInfo, WorkspaceBrowseResult,
 } from "../shared.ts";
 
 declare global {
@@ -108,6 +109,7 @@ export interface RoomInviteModalState {
 export interface RoomTaskModalState {
   roomId: string;
   title: string;
+  assignee: string;
   busy: boolean;
   error: string;
 }
@@ -117,6 +119,18 @@ export interface RoomRenameModalState {
   name: string;
   busy: boolean;
   error: string;
+}
+
+export interface RoomTeamModalState {
+  roomId: string;
+  roomName: string;
+  catalog: RoomTeamCatalog | null;
+  loading: boolean;
+  busy: boolean;
+  error: string;
+  mode: "manual" | "auto";
+  leader: string;
+  members: RoomTeamActor[];
 }
 
 export interface RoomDetailState {
@@ -197,6 +211,7 @@ export interface State {
   roomInviteModal: RoomInviteModalState | null;
   roomTaskModal: RoomTaskModalState | null;
   roomRenameModal: RoomRenameModalState | null;
+  roomTeamModal: RoomTeamModalState | null;
   roomDetail: RoomDetailState | null;
 
   chatHostId: string;
@@ -271,6 +286,7 @@ export const S: State = {
   roomInviteModal: null,
   roomTaskModal: null,
   roomRenameModal: null,
+  roomTeamModal: null,
   roomDetail: null,
 
   chatHostId: "",

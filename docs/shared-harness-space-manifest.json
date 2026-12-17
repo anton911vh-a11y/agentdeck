@@ -1,7 +1,7 @@
 {
   "name": "shared-harness-space",
   "title": "Единое пространство знаний и задач для нескольких Harness-агентов",
-  "version": "0.0.24",
+  "version": "0.0.30",
   "status": "implemented-in-app",
   "createdAt": "2026-12-17",
   "spaceRoot": "~/.agentdeck/shared",

@@ -1,4 +1,8 @@
-import { nowIso, randomId, type Room, type RoomInvitation, type RoomMember, type RoomRole, type RoomTeam, type RoomTeamView } from "../../protocol/src/index.ts";
+import {
+  harnessModelCatalog, nowIso, randomId,
+  type Room, type RoomInvitation, type RoomMember, type RoomRole, type RoomTeam, type RoomTeamActor,
+  type RoomTeamCatalog, type RoomTeamCatalogAgent, type RoomTeamCatalogHost, type RoomTeamCatalogUser, type RoomTeamView,
+} from "../../protocol/src/index.ts";
 import { Store } from "./store.ts";
 import { ApiError, badRequest, field } from "./http.ts";
 import { expires, isLive } from "./store.ts";
@@ -25,7 +29,11 @@ function assertMember(room: Room, userId: string): void {
 }
 
 export class Rooms {
-  constructor(private store: Store) {}
+  constructor(
+    private store: Store,
+    /** Whether a computer tunnel is currently online (used only to decorate the team catalog). */
+    private readonly hostOnline: (hostId: string) => boolean = () => false,
+  ) {}
 
   list(userId: string): Room[] {
     return this.store.snapshot.rooms.filter(room =>
@@ -156,11 +164,30 @@ export class Rooms {
     requireRole(room, userId, ["owner", "admin"]);
     const mode = body.mode === "auto" ? "auto" as const : "manual" as const;
     const team: RoomTeam = { mode };
-    if (mode === "manual") {
-      if (body.leader !== undefined && typeof body.leader !== "string") throw badRequest("Invalid leader");
+    const members = this.normalizeTeamMembers(room, body.members);
+    if (members !== undefined) team.members = members;
+    if (body.leader !== undefined) {
+      if (typeof body.leader !== "string" || !body.leader.trim()) throw badRequest("Invalid leader");
+      const leader = body.leader.trim();
+      if (members && members.length && !members.some(member => member.id === leader)) {
+        throw badRequest("Лидер команды должен быть в составе команды");
+      }
+      team.leader = leader.slice(0, 200);
+    }
+    if (body.subordinates !== undefined) {
       validateSubordinates(body.subordinates);
-      if (body.leader !== undefined) team.leader = body.leader;
-      if (body.subordinates !== undefined) team.subordinates = body.subordinates as RoomTeam["subordinates"];
+      team.subordinates = body.subordinates as RoomTeam["subordinates"];
+    }
+    if (body.experts !== undefined) {
+      if (body.experts === null || typeof body.experts !== "object" || Array.isArray(body.experts)) {
+        throw badRequest("Invalid experts");
+      }
+      const experts: Record<string, string> = {};
+      for (const [skill, actorId] of Object.entries(body.experts as Record<string, unknown>)) {
+        if (typeof actorId !== "string" || !actorId.trim()) throw badRequest("Invalid experts");
+        experts[skill.slice(0, 80)] = actorId.trim().slice(0, 200);
+      }
+      team.experts = experts;
     }
     if (body.autoFallback !== undefined && typeof body.autoFallback !== "boolean") throw badRequest("Invalid autoFallback");
     team.autoFallback = body.autoFallback === true;
@@ -168,7 +195,103 @@ export class Rooms {
       const row = data.rooms.find(item => item.id === roomId);
       if (row) row.team = structuredClone(team);
     });
-    return structuredClone(team);
+    const saved = structuredClone(team);
+    // Mark the leader in the member list and persist the same view for consistency.
+    if (saved.members && saved.leader) {
+      saved.members = saved.members.map(member => member.id === saved.leader ? { ...member, role: "leader" } : member);
+    }
+    return saved;
+  }
+
+  /** Everything a room member may add to the room team: members, their computers and harnesses. */
+  catalog(roomId: string, userId: string): RoomTeamCatalog {
+    const room = this.get(roomId, userId);
+    const members: RoomMember[] = [...room.members];
+    if (!members.some(member => member.userId === room.ownerId)) {
+      const owner = this.store.snapshot.users.find(row => row.id === room.ownerId);
+      if (owner) members.unshift({ userId: owner.id, displayName: owner.displayName, email: owner.email, role: "owner", joinedAt: room.createdAt });
+    }
+    const users: RoomTeamCatalogUser[] = members.map(member => {
+      const hosts: RoomTeamCatalogHost[] = this.store.snapshot.hosts
+        .filter(host => host.ownerId === member.userId)
+        .map(host => {
+          const agents: RoomTeamCatalogAgent[] = host.agents.map(agent => {
+            const models = harnessModelCatalog(agent.id);
+            return {
+              id: agent.id, name: agent.name, kind: agent.kind,
+              ...(agent.version ? { version: agent.version } : {}),
+              models: models.models,
+              ...(models.defaultModel ? { defaultModel: models.defaultModel } : {}),
+            };
+          });
+          return {
+            id: host.id, name: host.name, platform: host.platform, version: host.version,
+            online: this.hostOnline(host.id), ownerId: host.ownerId, ownerName: member.displayName, agents,
+          };
+        });
+      return { id: member.userId, displayName: member.displayName, email: member.email, role: member.role, hosts };
+    });
+    return { roomId: room.id, users };
+  }
+
+  private normalizeTeamMembers(room: Room, raw: unknown): RoomTeamActor[] | undefined {
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw)) throw badRequest("Invalid team members");
+    if (raw.length > 64) throw badRequest("Слишком много участников команды");
+    const memberIds = new Set<string>([room.ownerId, ...room.members.map(member => member.userId)]);
+    const out: RoomTeamActor[] = [];
+    const seen = new Set<string>();
+    const push = (actor: RoomTeamActor) => {
+      if (seen.has(actor.id)) return;
+      seen.add(actor.id);
+      out.push(actor);
+    };
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw badRequest("Invalid team member");
+      const item = entry as Record<string, unknown>;
+      const kind = item.kind;
+      const role = item.role === "leader" || item.role === "expert" || item.role === "member" ? item.role : undefined;
+      if (kind === "user") {
+        const targetId = typeof item.userId === "string" && item.userId.trim() ? item.userId.trim() : String(item.id ?? "").replace(/^user:/, "");
+        if (!targetId || !memberIds.has(targetId)) throw new ApiError(403, "forbidden", "Пользователь не является участником комнаты");
+        const user = this.store.snapshot.users.find(row => row.id === targetId);
+        const member = room.members.find(row => row.userId === targetId);
+        push({
+          id: `user:${targetId}`, kind: "user", userId: targetId,
+          label: user?.displayName || member?.displayName || targetId,
+          ...(role ? { role } : {}),
+        });
+        continue;
+      }
+      if (kind === "host" || kind === "agent") {
+        const hostId = typeof item.hostId === "string" ? item.hostId.trim() : "";
+        const host = this.store.snapshot.hosts.find(row => row.id === hostId);
+        if (!host) throw badRequest("Компьютер не найден");
+        if (!memberIds.has(host.ownerId)) throw new ApiError(403, "forbidden", "Компьютер принадлежит пользователю вне комнаты");
+        if (kind === "host") {
+          push({
+            id: `host:${host.id}`, kind: "host", hostId: host.id, userId: host.ownerId,
+            label: host.name, ...(role ? { role } : {}),
+          });
+          continue;
+        }
+        const agentId = typeof item.agentId === "string" ? item.agentId.trim() : "";
+        const agent = host.agents.find(row => row.id === agentId);
+        if (!agent) throw badRequest("Харнес не найден на компьютере");
+        const catalog = harnessModelCatalog(agent.id);
+        const rawModel = typeof item.model === "string" ? item.model.trim() : "";
+        const model = rawModel || catalog.defaultModel || agent.id;
+        if (model.length > 120) throw badRequest("Слишком длинное имя модели");
+        push({
+          id: `agent:${host.id}:${agent.id}`, kind: "agent", hostId: host.id, agentId: agent.id,
+          userId: host.ownerId, label: `${agent.name} · ${host.name}`, model,
+          ...(role ? { role } : {}),
+        });
+        continue;
+      }
+      throw badRequest("Unknown team member kind");
+    }
+    return out;
   }
 }
 

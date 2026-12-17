@@ -339,6 +339,24 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "room-rename-save":
       await Rooms.saveRoomRenameModal();
       break;
+    case "room-team-open":
+      Rooms.openRoomTeamModal(dataset.room || "");
+      break;
+    case "room-team-toggle-user":
+      Rooms.toggleTeamActor("user", { userId: dataset.user || "" });
+      break;
+    case "room-team-toggle-host":
+      Rooms.toggleTeamActor("host", { hostId: dataset.host || "" });
+      break;
+    case "room-team-toggle-agent":
+      Rooms.toggleTeamActor("agent", { hostId: dataset.host || "", agentId: dataset.agent || "" });
+      break;
+    case "room-team-mode":
+      Rooms.setRoomTeamMode(dataset.mode === "auto" ? "auto" : "manual");
+      break;
+    case "room-team-save":
+      await Rooms.saveRoomTeamModal();
+      break;
 
     case "refresh-chats":
       await Chat.refreshChats();
@@ -454,6 +472,9 @@ function bindEvents(): void {
     else if (change === "task-host") Tasks.selectTaskHost(value);
     else if (change === "task-agent") Tasks.selectTaskAgent(value);
     else if (change === "room-host") Rooms.selectCreateRoomHost(value);
+    else if (change === "room-team-model") Rooms.setRoomTeamActorModel(target.dataset.actor || "", value);
+    else if (change === "room-team-leader") Rooms.setRoomTeamLeader(value);
+    else if (change === "room-task-assignee") { if (S.roomTaskModal) S.roomTaskModal.assignee = value; }
     else if (change === "model-select") {
       const configId = target.dataset.configId || "";
       void Chat.changeModel(configId, value).catch(error => showToast(friendlyError(error), true));
@@ -499,7 +520,7 @@ function bindEvents(): void {
     const target = event.target as HTMLElement;
     if (event.key === "Escape") {
       if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
-        || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal) {
+        || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal || S.roomTeamModal) {
         closeModal();
       }
       return;

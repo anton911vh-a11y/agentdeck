@@ -1,6 +1,6 @@
 import { esc, fmtDateTime, S } from "./state.ts";
 import {
-  createRoomModalHtml, roomInviteModalHtml, roomRenameModalHtml, roomTaskModalHtml,
+  createRoomModalHtml, roomInviteModalHtml, roomRenameModalHtml, roomTaskModalHtml, roomTeamModalHtml,
 } from "./rooms.ts";
 
 function pairingCommand(tab: string): { hint: string; value: string } {
@@ -286,6 +286,7 @@ export function renderModal(): void {
   else if (S.roomInviteModal) html = roomInviteModalHtml();
   else if (S.roomTaskModal) html = roomTaskModalHtml();
   else if (S.roomRenameModal) html = roomRenameModalHtml();
+  else if (S.roomTeamModal) html = roomTeamModalHtml();
   root.innerHTML = html;
 }
 
@@ -302,5 +303,6 @@ export function closeModal(): void {
   S.roomInviteModal = null;
   S.roomTaskModal = null;
   S.roomRenameModal = null;
+  S.roomTeamModal = null;
   renderModal();
 }

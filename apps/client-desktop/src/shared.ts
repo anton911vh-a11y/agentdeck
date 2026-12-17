@@ -119,9 +119,57 @@ export interface RoomMember {
   joinedAt: string;
 }
 
+export type RoomTeamActorKind = "user" | "host" | "agent";
+
+export interface RoomTeamActor {
+  id: string;
+  kind: RoomTeamActorKind;
+  label?: string;
+  userId?: string;
+  hostId?: string;
+  agentId?: string;
+  model?: string;
+  role?: "leader" | "member" | "expert";
+  skills?: string[];
+}
+
+export interface RoomTeamCatalogAgent {
+  id: string;
+  name: string;
+  kind: string;
+  version?: string;
+  models: string[];
+  defaultModel?: string;
+}
+
+export interface RoomTeamCatalogHost {
+  id: string;
+  name: string;
+  platform: string;
+  version: string;
+  online: boolean;
+  ownerId: string;
+  ownerName: string;
+  agents: RoomTeamCatalogAgent[];
+}
+
+export interface RoomTeamCatalogUser {
+  id: string;
+  displayName: string;
+  email: string;
+  role: RoomRole;
+  hosts: RoomTeamCatalogHost[];
+}
+
+export interface RoomTeamCatalog {
+  roomId: string;
+  users: RoomTeamCatalogUser[];
+}
+
 export interface RoomTeam {
   mode: RoomTeamMode;
   leader?: string;
+  members?: RoomTeamActor[];
   subordinates?: Array<string | { harness: string; ids?: string[] }>;
   experts?: Record<string, string>;
   autoFallback?: boolean;
@@ -296,6 +344,7 @@ export interface DesktopBridge {
   removeRoomMember(roomId: string, userId: string): Promise<void>;
   getRoomTeam(roomId: string): Promise<RoomTeam>;
   setRoomTeam(roomId: string, team: RoomTeam): Promise<RoomTeam>;
+  getRoomCatalog(roomId: string): Promise<RoomTeamCatalog>;
   roomCommand(roomId: string, cmd: string, payload?: Record<string, unknown>): Promise<unknown>;
 
   acpConnect(hostId: string, agentId: string): Promise<void>;

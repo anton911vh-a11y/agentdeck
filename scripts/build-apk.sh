@@ -31,11 +31,12 @@ if [[ -n "${ANDROID_HOME:-}" ]]; then
   printf 'sdk.dir=%s\n' "${ANDROID_HOME}" > local.properties
 fi
 
-./gradlew assembleDebug "$@"
+# Alpha: release build (non-debuggable), signed with the release keystore when available.
+./gradlew assembleRelease "$@"
 
 mkdir -p ../dist
-cp app/build/outputs/apk/debug/app-debug.apk ../dist/agentdeck-debug.apk
+cp app/build/outputs/apk/release/app-release.apk ../dist/agentdeck.apk
 cd "$ROOT_DIR"
 node scripts/write-version-manifest.mjs
-echo "APK: $(pwd)/android/app/build/outputs/apk/debug/app-debug.apk"
-echo "Copy: $(pwd)/dist/agentdeck-debug.apk"
+echo "APK: $(pwd)/android/app/build/outputs/apk/release/app-release.apk"
+echo "Copy: $(pwd)/dist/agentdeck.apk"

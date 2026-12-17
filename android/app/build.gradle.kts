@@ -1,9 +1,24 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     id("com.android.application") version "8.7.3"
     kotlin("android") version "2.0.21"
     kotlin("plugin.compose") version "2.0.21"
     kotlin("plugin.serialization") version "2.0.21"
 }
+
+val keystoreProperties = Properties().apply {
+    val props = rootProject.file("keystore.properties")
+    if (props.exists()) FileInputStream(props).use { load(it) }
+}
+val releaseKeystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    ?: keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { rootProject.file(it).absolutePath }
+    ?: listOf("agentdeck-release.keystore", "release.keystore").map { file(it) }.firstOrNull { it.exists() }?.absolutePath
+val releaseStorePassword: String = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword") ?: ""
+val releaseKeyAlias: String = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias") ?: "agentdeck"
+val releaseKeyPassword: String = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword") ?: releaseStorePassword
+val hasReleaseKeystore = releaseKeystorePath != null && file(releaseKeystorePath).exists() && releaseStorePassword.isNotEmpty()
 
 android {
     namespace = "com.agentdeck.app"
@@ -12,12 +27,32 @@ android {
         applicationId = "com.agentdeck.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 24
-        versionName = "0.0.24"
+        versionCode = 30
+        versionName = "0.0.30"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            // Alpha builds are release builds (non-debuggable). Signed with the release
+            // keystore when ANDROID_KEYSTORE_PATH (or android/app/agentdeck-release.keystore)
+            // is available, otherwise fall back to the debug key so the APK stays installable.
+            isDebuggable = false
+            isMinifyEnabled = false
+            signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
 }

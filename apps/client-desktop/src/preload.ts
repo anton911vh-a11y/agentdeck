@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
   AgentDraft, AttachedFile, AuthState, BootstrapData, ClientEvent, DesktopBridge, HealthInfo, HostLogs, HostSummary,
-  LoginInput, PairingInfo, Room, RoomTeam, TaskInfo, WorkspaceBrowseResult,
+  LoginInput, PairingInfo, Room, RoomTeam, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult,
 } from "./shared.ts";
 
 const bridge: DesktopBridge = {
@@ -52,6 +52,7 @@ const bridge: DesktopBridge = {
   removeRoomMember: (roomId: string, userId: string) => ipcRenderer.invoke("rooms:removeMember", roomId, userId) as Promise<void>,
   getRoomTeam: (roomId: string) => ipcRenderer.invoke("rooms:getTeam", roomId) as Promise<RoomTeam>,
   setRoomTeam: (roomId: string, team: RoomTeam) => ipcRenderer.invoke("rooms:setTeam", roomId, team) as Promise<RoomTeam>,
+  getRoomCatalog: (roomId: string) => ipcRenderer.invoke("rooms:catalog", roomId) as Promise<RoomTeamCatalog>,
   roomCommand: (roomId: string, cmd: string, payload?: Record<string, unknown>) =>
     ipcRenderer.invoke("rooms:command", roomId, cmd, payload) as Promise<unknown>,
 

@@ -388,6 +388,13 @@ private fun CreateRoomDialog(
 
 private fun modeLabel(mode: String): String = if (mode == "auto") "Авто" else "Ручной"
 
+private fun actorKindLabel(kind: String): String = when (kind) {
+    "user" -> "Пользователь"
+    "host" -> "Компьютер"
+    "agent" -> "Харнес"
+    else -> kind
+}
+
 @Composable
 private fun RoomDetailContent(
     vm: RoomsViewModel, room: Room, detail: RoomDetailState?, busy: Boolean, actionError: String?, ownerId: String,
@@ -405,6 +412,43 @@ private fun RoomDetailContent(
                     pluralRu(room.members.size, "участник", "участника", "участников"),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(room.projectPath, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+            }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Команда комнаты", style = MaterialTheme.typography.titleMedium)
+                val team = room.team
+                val teamMembers = team?.members.orEmpty()
+                if (teamMembers.isEmpty()) {
+                    Text("Команда не собрана. Добавьте пользователей, их компьютеры и харнесы с моделями — в настройках команды комнаты.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                teamMembers.forEach { actor ->
+                    val isLeader = actor.id == team?.leader || actor.role == "leader"
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                listOfNotNull(actor.label ?: actor.id, if (isLeader) "лидер" else null).joinToString(" · "),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                listOfNotNull(
+                                    actorKindLabel(actor.kind),
+                                    actor.model?.let { "модель $it" },
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (teamMembers.isNotEmpty()) {
+                    Text(
+                        "Режим: " + modeLabel(team?.mode ?: "manual") + " · " +
+                            pluralRu(teamMembers.size, "участник", "участника", "участников"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         Card(Modifier.fillMaxWidth()) {

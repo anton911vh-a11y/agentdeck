@@ -13,6 +13,23 @@ const api = {
   })),
   getRoom: vi.fn(async (id: string) => makeRoom(id)),
   getRoomTeam: vi.fn(async () => ({ mode: "manual" as const })),
+  getRoomCatalog: vi.fn(async (roomId: string) => ({
+    roomId,
+    users: [
+      { id: "u1", displayName: "Owner", email: "o@example.com", role: "owner", hosts: [
+        { id: "h1", name: "Mac", platform: "darwin", version: "1.0", online: true, ownerId: "u1", ownerName: "Owner", agents: [
+          { id: "zcode", name: "ZCode", kind: "exec", models: ["GLM-5.4", "GLM-5.3-Flash"], defaultModel: "GLM-5.3-Flash" },
+          { id: "dsh", name: "DeepSeek Harness", kind: "acp", models: ["deepseek-v4.1-flash"], defaultModel: "deepseek-v4.1-flash" },
+        ] },
+      ] },
+      { id: "u2", displayName: "Friend", email: "f@example.com", role: "member", hosts: [
+        { id: "h2", name: "Win PC", platform: "win32", version: "1.0", online: false, ownerId: "u2", ownerName: "Friend", agents: [
+          { id: "codex", name: "Codex", kind: "exec", models: ["gpt-6.2-sol"], defaultModel: "gpt-6.2-sol" },
+        ] },
+      ] },
+    ],
+  })),
+  setRoomTeam: vi.fn(async (_roomId: string, team: Record<string, unknown>) => team),
   roomCommand: vi.fn(async (_roomId: string, _cmd: string, _payload?: Record<string, unknown>): Promise<unknown> => ({})),
   createRoom: vi.fn(async (input: { name: string; projectPath: string }) => ({
     ...makeRoom("room_1"), name: input.name, projectPath: input.projectPath,
@@ -45,12 +62,16 @@ const rooms = await import("../src/renderer/rooms.ts");
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.roomCommand.mockImplementation(async () => ({}));
+  api.setRoomTeam.mockImplementation(async (_roomId: string, team: Record<string, unknown>) => team);
+  api.getRoomTeam.mockImplementation(async () => ({ mode: "manual" as const }));
   for (const key of Object.keys(fields)) delete fields[key];
   S.roomDetail = null;
   S.createRoomModal = null;
   S.roomInviteModal = null;
   S.roomTaskModal = null;
   S.roomRenameModal = null;
+  S.roomTeamModal = null;
   S.rooms = [];
 });
 
@@ -150,4 +171,83 @@ test("create room modal browses folders and picks one into the path field", asyn
   expect(S.createRoomModal?.hostId).toBe("h2");
   expect(S.createRoomModal?.hostIds).toEqual(["h2"]);
   expect(rooms.createRoomModalHtml()).not.toContain('value="h2" selected');
+});
+
+
+test("room team editor builds a team from users, computers and harnesses with models", async () => {
+  S.roomDetail = {
+    room: makeRoom("room_1"), tasks: [], knowledge: [], team: { mode: "manual" },
+    loading: false, busy: false, error: "",
+  } as unknown as typeof S.roomDetail;
+  rooms.openRoomTeamModal("room_1");
+  expect(S.roomTeamModal?.loading).toBe(true);
+  for (let i = 0; i < 30 && S.roomTeamModal?.loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  expect(api.getRoomCatalog).toHaveBeenCalledWith("room_1");
+  const html = rooms.roomTeamModalHtml();
+  expect(html).toContain("ZCode");
+  expect(html).toContain("GLM-5.3-Flash");
+  expect(html).toContain("Пользователь");
+  expect(html).toContain("Компьютер");
+  expect(html).toContain("Win PC");
+
+  rooms.toggleTeamActor("user", { userId: "u2" });
+  rooms.toggleTeamActor("host", { hostId: "h1" });
+  rooms.toggleTeamActor("agent", { hostId: "h1", agentId: "zcode" });
+  rooms.toggleTeamActor("agent", { hostId: "h2", agentId: "codex" });
+  const modal = S.roomTeamModal!;
+  expect(modal.members.map(m => m.id)).toEqual(["user:u2", "host:h1", "agent:h1:zcode", "agent:h2:codex"]);
+  expect(modal.members.find(m => m.id === "agent:h1:zcode")).toMatchObject({ model: "GLM-5.3-Flash", label: "ZCode · Mac", userId: "u1" });
+  expect(modal.members.find(m => m.id === "user:u2")).toMatchObject({ label: "Friend" });
+  expect(modal.leader).toBe("user:u2");
+
+  rooms.setRoomTeamLeader("agent:h1:zcode");
+  expect(modal.leader).toBe("agent:h1:zcode");
+  rooms.setRoomTeamLeader("missing");
+  expect(modal.leader).toBe("");
+  rooms.setRoomTeamLeader("agent:h1:zcode");
+
+  rooms.setRoomTeamActorModel("agent:h1:zcode", "GLM-5.4");
+  expect(modal.members.find(m => m.id === "agent:h1:zcode")?.model).toBe("GLM-5.4");
+  expect(rooms.roomTeamModalHtml()).toContain('data-change="room-team-model"');
+
+  await rooms.saveRoomTeamModal();
+  expect(api.setRoomTeam).toHaveBeenCalledWith("room_1", expect.objectContaining({
+    mode: "manual",
+    leader: "agent:h1:zcode",
+    members: expect.arrayContaining([
+      expect.objectContaining({ id: "agent:h1:zcode", model: "GLM-5.4", role: "leader" }),
+      expect.objectContaining({ id: "agent:h2:codex", model: "gpt-6.2-sol", role: "member" }),
+      expect.objectContaining({ id: "user:u2", role: "member" }),
+    ]),
+  }));
+  expect(S.roomTeamModal).toBeNull();
+
+  // Removing the leader clears the selection.
+  rooms.openRoomTeamModal("room_1");
+  for (let i = 0; i < 30 && S.roomTeamModal?.loading; i++) await new Promise(resolve => setTimeout(resolve, 0));
+  rooms.toggleTeamActor("agent", { hostId: "h1", agentId: "zcode" });
+  expect(S.roomTeamModal?.leader).toBe("agent:h1:zcode");
+  rooms.toggleTeamActor("agent", { hostId: "h1", agentId: "zcode" });
+  expect(S.roomTeamModal?.leader).toBe("");
+});
+
+test("room task modal lets you assign a team member when a team exists", async () => {
+  S.roomDetail = {
+    room: makeRoom("room_1"), tasks: [], knowledge: [],
+    team: { mode: "manual", leader: "agent:h1:zcode", members: [
+      { id: "agent:h1:zcode", kind: "agent", hostId: "h1", agentId: "zcode", label: "ZCode · Mac", model: "GLM-5.4", role: "leader" },
+    ] },
+    loading: false, busy: false, error: "",
+  } as unknown as typeof S.roomDetail;
+  rooms.openRoomTaskModal("room_1");
+  const html = rooms.roomTaskModalHtml();
+  expect(html).toContain("Исполнитель из команды");
+  expect(html).toContain("ZCode · Mac");
+  S.roomTaskModal!.assignee = "agent:h1:zcode";
+  fields["room-task-title"] = "Собрать релиз";
+  fields["room-task-assignee"] = "agent:h1:zcode";
+  await rooms.saveRoomTaskModal();
+  expect(api.roomCommand).toHaveBeenCalledWith("room_1", "rooms.tasks.create", {
+    title: "Собрать релиз", assignee: "agent:h1:zcode",
+  });
 });

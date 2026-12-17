@@ -83,8 +83,14 @@ internal fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitiv
     val role: String = "member", val joinedAt: String = "",
 )
 @Serializable internal data class RoomSubordinate(val harness: String = "", val model: String? = null)
+@Serializable internal data class RoomTeamActor(
+    val id: String, val kind: String = "user", val label: String? = null,
+    val userId: String? = null, val hostId: String? = null, val agentId: String? = null,
+    val model: String? = null, val role: String? = null,
+)
 @Serializable internal data class RoomTeam(
     val mode: String = "manual", val leader: String? = null,
+    val members: List<RoomTeamActor>? = null,
     val experts: Map<String, String>? = null,
     val subordinates: List<JsonElement>? = null,
     val autoFallback: Boolean = false,

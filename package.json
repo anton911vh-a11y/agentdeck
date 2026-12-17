@@ -1,7 +1,7 @@
 {
   "name": "agentdeck",
   "private": true,
-  "version": "0.0.24",
+  "version": "0.0.30",
   "type": "module",
   "description": "Android remote control for DeepSeek Harness, Antigravity and CLI agents",
   "engines": {
@@ -30,5 +30,6 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
-  }
+  },
+  "releaseChannel": "alpha"
 }

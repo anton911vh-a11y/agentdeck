@@ -307,6 +307,7 @@ function registerIpc(): void {
   ipcMain.handle("rooms:getTeam", (_event, roomId: unknown) => client.getRoomTeam(String(roomId ?? "")));
   ipcMain.handle("rooms:setTeam", (_event, roomId: unknown, team: unknown) =>
     client.setRoomTeam(String(roomId ?? ""), (team ?? {}) as import("./shared.ts").RoomTeam));
+  ipcMain.handle("rooms:catalog", (_event, roomId: unknown) => client.getRoomCatalog(String(roomId ?? "")));
   ipcMain.handle("rooms:command", (_event, roomId: unknown, cmd: unknown, payload: unknown) => {
     const value = payload && typeof payload === "object" && !Array.isArray(payload)
       ? payload as Record<string, unknown>
