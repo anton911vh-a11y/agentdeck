@@ -196,6 +196,79 @@ export async function readMultiToolGatewayToken(): Promise<MultiToolGatewayToken
   return undefined;
 }
 
+const MULTITOOL_FLASH41_CATALOG_ENTRY = {
+  name: "DeepSeek V4.1 Flash",
+  family: "deepseek-flash",
+  release_date: "",
+  attachment: true,
+  reasoning: true,
+  temperature: true,
+  tool_call: true,
+  interleaved: { field: "reasoning_content" },
+  cost: { input: 0.572, output: 1.716, cache_read: 0.0572 },
+  limit: { context: 632000, input: 620000, output: 32000 },
+  modalities: { input: ["text"], output: ["text"] },
+  transport: "chat",
+  efforts: ["low", "medium", "high", "max"],
+  aliases: ["self-opt/deepseek-v4.1-flash"],
+};
+
+const MULTITOOL_GIGACHAT4_CATALOG_ENTRY = {
+  name: "GigaChat 4",
+  release_date: "2026-11-26",
+  transport: "chat",
+  attachment: false,
+  reasoning: true,
+  efforts: ["high", "low"],
+  tool_call: true,
+  limit: { context: 311296, output: 32000 },
+  modalities: { input: ["text"], output: ["text"] },
+};
+
+export interface MultiToolModelCatalog {
+  version: 1;
+  providers: Record<string, { models: Record<string, unknown>; [key: string]: unknown }>;
+}
+
+/**
+ * MultiTool's gateway supplies its provider/model catalog through `/me`.
+ * The desktop main process normally injects it into the sidecar via
+ * GIGATOOL_MODEL_CATALOG. When we start the sidecar ourselves, we have to
+ * fetch the same catalog and additionally restore models that the app's
+ * startup catalog ships locally (DeepSeek V4.1 Flash and GigaChat 4).
+ */
+export async function readMultiToolModelCatalog(token: string | undefined): Promise<MultiToolModelCatalog | undefined> {
+  if (!token) return undefined;
+  const bases = ["https://gw.gigatool.app", "https://gw2.gigatool.app", "https://gw3.multitool.works", "https://gw4.multitool.works"];
+  for (const base of bases) {
+    try {
+      const response = await fetch(base + "/me", {
+        headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) continue;
+      const body = await response.json() as Record<string, unknown>;
+      const rawCatalog = ((body.models as Record<string, unknown> | undefined)?.catalog) as Record<string, unknown> | undefined;
+      const rawProviders = rawCatalog?.providers as Record<string, Record<string, unknown>> | undefined;
+      if (!rawCatalog || rawCatalog.version !== 1 || !rawProviders || typeof rawProviders !== "object") continue;
+      const providers: Record<string, { models: Record<string, unknown>; [key: string]: unknown }> = {};
+      for (const [providerId, provider] of Object.entries(rawProviders)) {
+        providers[providerId] = { ...provider, models: { ...((provider?.models as Record<string, unknown> | undefined) ?? {}) } };
+      }
+      const deepseek = providers.deepseek ?? { models: {} };
+      if (!deepseek.models["deepseek-v4.1-flash"]) deepseek.models["deepseek-v4.1-flash"] = MULTITOOL_FLASH41_CATALOG_ENTRY;
+      providers.deepseek = deepseek;
+      const gigachat = providers.gigachat ?? { models: {} };
+      if (!gigachat.models["GigaChat-4-Reasoning"]) gigachat.models["GigaChat-4-Reasoning"] = MULTITOOL_GIGACHAT4_CATALOG_ENTRY;
+      providers.gigachat = gigachat;
+      return { version: 1, providers };
+    } catch {
+      // Try the next gateway mirror.
+    }
+  }
+  return undefined;
+}
+
 /** Environment expected by the MultiTool sidecar for the GigaTool DeepSeek gateway. */
 export function multiToolGatewayEnv(token: string | undefined): Record<string, string> {
   const gateway = "https://gw.gigatool.app";

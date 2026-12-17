@@ -296,7 +296,7 @@ function statusPill(status: string): string {
 
 export function renderTasksView(): string {
   if (!S.hosts.length) {
-    return '<div class="empty"><b>Нет компьютеров</b>Добавьте компьютер на вкладке «Компьютеры», чтобы запускать задачи.</div>';
+    return '<div class="empty"><b>Нет компьютеров</b>Добавьте компьютер, чтобы запускать задачи.<div style="margin-top:14px"><button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button></div></div>';
   }
   const hostOptions = S.hosts.map(host => (
     `<option value="${esc(host.id)}" ${host.id === S.taskHostId ? "selected" : ""}>${esc(host.name)}${host.online ? "" : " (не в сети)"}</option>`

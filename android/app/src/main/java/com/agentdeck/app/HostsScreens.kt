@@ -1,11 +1,14 @@
 package com.agentdeck.app
 
 import android.content.Intent
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -15,11 +18,34 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+
+/** QR for the agentdeck://pair deep link shown on the phone. */
+private fun pairingQrBitmap(content: String, size: Int = 720): Bitmap? = try {
+    val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+        content,
+        com.google.zxing.BarcodeFormat.QR_CODE,
+        size,
+        size,
+        mapOf(
+            com.google.zxing.EncodeHintType.MARGIN to 1,
+            com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8",
+        ),
+    )
+    val pixels = IntArray(size * size)
+    for (y in 0 until size) for (x in 0 until size) {
+        pixels[y * size + x] = if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+    }
+    Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+} catch (_: Exception) { null }
 
 @Composable
 internal fun HostsScreen(vm: HostsViewModel, origin: String, open: (String) -> Unit, openDrawer: () -> Unit) {
@@ -79,7 +105,12 @@ internal fun HostsScreen(vm: HostsViewModel, origin: String, open: (String) -> U
     }
 
     pairing?.let { item ->
+        var showCli by remember { mutableStateOf(false) }
         var osTab by remember { mutableStateOf("linux") }
+        val deepLink = remember(origin, item.code) {
+            "agentdeck://pair?relay=" + java.net.URLEncoder.encode(origin, "UTF-8") + "&code=" + java.net.URLEncoder.encode(item.code, "UTF-8")
+        }
+        val qr = remember(deepLink) { pairingQrBitmap(deepLink) }
         val linuxCommand = "curl -fsSL $origin/download/install-linux.sh | bash -s -- --code ${item.code} --relay $origin"
         val winCommand = "irm $origin/download/install-windows.ps1 -OutFile \$env:TEMP\\install-agentdeck.ps1; powershell -ExecutionPolicy Bypass -File \$env:TEMP\\install-agentdeck.ps1 -Code ${item.code} -Relay $origin"
         val macCommand = item.hostCommandHint.ifBlank { "agentdeck-host pair ${item.code} --relay $origin" }
@@ -89,43 +120,62 @@ internal fun HostsScreen(vm: HostsViewModel, origin: String, open: (String) -> U
             else -> linuxCommand
         }
         val hintText = when (osTab) {
-            "windows" -> "Выполните в PowerShell на Windows (репозиторий не нужен):"
+            "windows" -> "Выполните в PowerShell на Windows:"
             "macos" -> "Выполните команду на macOS:"
             else -> "Выполните в терминале Debian/Ubuntu (Node 22 и systemd настроятся сами):"
         }
-
+        val shareText: (String) -> Unit = { text ->
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            runCatching { context.startActivity(Intent.createChooser(send, "Отправить")) }
+        }
         AlertDialog(onDismissRequest = vm::dismissPairing,
             title = { Text("Подключение компьютера") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(item.code, style = MaterialTheme.typography.headlineSmall)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = osTab == "linux", onClick = { osTab = "linux" }, label = { Text("Debian / Ubuntu") })
-                        FilterChip(selected = osTab == "windows", onClick = { osTab = "windows" }, label = { Text("Windows") })
-                        FilterChip(selected = osTab == "macos", onClick = { osTab = "macos" }, label = { Text("macOS") })
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Откройте AgentDeck Host на компьютере и введите код. Или откройте QR-код/ссылку — Relay и код подставятся автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    qr?.let { bitmap ->
+                        Image(bitmap = bitmap.asImageBitmap(), contentDescription = "QR-код для привязки", modifier = Modifier.size(200.dp).clip(RoundedCornerShape(16.dp)))
                     }
-                    Text(hintText)
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.small) {
-                        SelectionContainer {
-                            Text(currentCmd, Modifier.padding(10.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(item.code, style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Monospace, letterSpacing = 2.sp, modifier = Modifier.padding(4.dp))
+                            TextButton(onClick = { copyToClipboard(context, "Код привязки", item.code) }) { Text("Копировать", maxLines = 1, softWrap = false) }
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { copyToClipboard(context, "Команда привязки", currentCmd) }) {
-                            Text("Копировать")
-                        }
-                        TextButton(onClick = {
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, currentCmd)
-                            }
-                            runCatching { context.startActivity(Intent.createChooser(send, "Отправить команду")) }
-                        }) { Text("Поделиться") }
                     }
                     Text("Действует до ${runCatching {
                         java.time.Instant.parse(item.expiresAt).atZone(java.time.ZoneId.systemDefault())
                             .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm, dd.MM"))
-                    }.getOrDefault(item.expiresAt)}")
+                    }.getOrDefault(item.expiresAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { copyToClipboard(context, "Ссылка привязки", deepLink) }) { Text("Копировать ссылку", maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { shareText(deepLink) }) { Text("Поделиться", maxLines = 1, softWrap = false) }
+                    }
+                    TextButton(onClick = { showCli = !showCli }) {
+                        Text(if (showCli) "Скрыть установку через командную строку" else "Установить через командную строку")
+                    }
+                    if (showCli) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Если AgentDeck Host ещё не установлен, его можно поставить из терминала — команда уже содержит Relay и код привязки.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = osTab == "linux", onClick = { osTab = "linux" }, label = { Text("Debian / Ubuntu") })
+                                FilterChip(selected = osTab == "windows", onClick = { osTab = "windows" }, label = { Text("Windows") })
+                                FilterChip(selected = osTab == "macos", onClick = { osTab = "macos" }, label = { Text("macOS") })
+                            }
+                            Text(hintText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.small) {
+                                SelectionContainer {
+                                    Text(currentCmd, Modifier.padding(10.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { copyToClipboard(context, "Команда привязки", currentCmd) }) { Text("Копировать команду", maxLines = 1, softWrap = false) }
+                                TextButton(onClick = { shareText(currentCmd) }) { Text("Поделиться", maxLines = 1, softWrap = false) }
+                            }
+                        }
+                    }
                 }
             }, confirmButton = { TextButton(onClick = vm::dismissPairing) { Text("Закрыть") } })
     }

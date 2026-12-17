@@ -71,7 +71,7 @@ export function renderHostsView(): string {
   if (S.hostsLoading && !S.hosts.length) return '<div class="empty">Загружаем компьютеры…</div>';
   const error = S.hostsError ? `<div class="error-box">${esc(S.hostsError)}</div>` : "";
   if (!S.hosts.length && !S.hostsLoading) {
-    return `${error}<div class="empty"><b>Подключённых компьютеров пока нет</b>Нажмите «Добавить компьютер», чтобы получить код привязки и установить AgentDeck Host на нужный компьютер.</div>`;
+    return `${error}<div class="empty"><b>Подключённых компьютеров пока нет</b>Нажмите «Добавить компьютер», чтобы получить код привязки и установить AgentDeck Host на нужный компьютер.<div style="margin-top:14px"><button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button></div></div>`;
   }
   const online = S.hosts.filter(host => host.online).length;
   return `

@@ -8,7 +8,7 @@ import type { AcpInitializeResult } from "@agentdeck/protocol";
 import type { ChatBranchRequest, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings } from "@agentdeck/protocol";
 import type { Logger } from "@agentdeck/acp-bridge";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
-import { findMultiToolAsar, findMultiToolDatabasePath, multiToolGatewayEnv, readMultiToolGatewayToken } from "../multitoolAgent.ts";
+import { findMultiToolAsar, findMultiToolDatabasePath, multiToolGatewayEnv, readMultiToolGatewayToken, readMultiToolModelCatalog } from "../multitoolAgent.ts";
 import {
   asArray, asRecord, asText, formatBranchContext, isoDate, isTemporaryCwd, newestFirst, PERMISSION_MODE_OPTIONS,
   recentHistory, sliceMessagesForBranch, toolText, type CustomChatBackend, type UpdateCallback,
@@ -259,9 +259,11 @@ export class MultiToolChats implements CustomChatBackend {
     this.password = randomBytes(24).toString("hex");
     const script = await this.writeSidecarScript();
     const token = await readMultiToolGatewayToken();
+    const modelCatalog = token ? await readMultiToolModelCatalog(token.token).catch(() => undefined) : undefined;
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...multiToolGatewayEnv(token?.token),
+      ...(modelCatalog ? { GIGATOOL_MODEL_CATALOG: JSON.stringify(modelCatalog) } : {}),
       ELECTRON_RUN_AS_NODE: "1",
       OPENCODE_CLIENT: "desktop",
       OPENCODE_SERVER_USERNAME: "opencode",

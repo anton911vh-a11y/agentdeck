@@ -23,7 +23,10 @@ export function renderSettingsView(): string {
           <h2>Аккаунт</h2>
           <p>Подключение к Relay-серверу и сохранённые профили.</p>
         </div>
-        <button class="btn small danger" type="button" data-action="logout">Выйти</button>
+        <div class="row">
+          <button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button>
+          <button class="btn small danger" type="button" data-action="logout">Выйти</button>
+        </div>
       </div>
       <div class="kv">
         <div class="kv-row"><span>Пользователь</span><span>${esc(user?.displayName || "—")} &lt;${esc(user?.email || "—")}&gt;</span></div>

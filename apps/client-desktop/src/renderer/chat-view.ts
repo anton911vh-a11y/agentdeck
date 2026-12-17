@@ -205,7 +205,7 @@ function autoContinueHtml(): string {
 
 export function renderChatView(): string {
   if (!S.hosts.length) {
-    return '<div class="empty"><b>Нет компьютеров</b>Сначала добавьте компьютер на вкладке «Компьютеры».</div>';
+    return '<div class="empty"><b>Нет компьютеров</b>Сначала добавьте компьютер на вкладке «Компьютеры».<div style="margin-top:14px"><button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button></div></div>';
   }
   const host = currentHost();
   const hostsOptions = S.hosts.map(item => (
