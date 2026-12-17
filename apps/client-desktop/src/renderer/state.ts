@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
-  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, TaskInfo, WorkspaceBrowseResult,
+  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomTeam, TaskInfo, WorkspaceBrowseResult,
 } from "../shared.ts";
 
 declare global {
@@ -9,7 +9,7 @@ declare global {
 
 export const api: DesktopBridge = window.agentdeck;
 
-export type View = "hosts" | "chat" | "tasks" | "settings";
+export type View = "hosts" | "chat" | "tasks" | "settings" | "rooms";
 export type AcpState = "idle" | "connecting" | "open" | "closed" | "error";
 export type PairingTab = "app" | "linux" | "windows" | "macoscli";
 
@@ -21,6 +21,11 @@ export interface ChatItem {
   status?: string;
   detail?: string;
   toolId?: string;
+  /** The agent-turn group index this item belongs to; group-level collapse state. */
+  _group?: number;
+  _collapsed?: boolean;
+  /** Per-item expansion for an individual thinking block. */
+  _expanded?: boolean;
 }
 
 export interface RoomState {
@@ -79,6 +84,24 @@ export interface WorkspacesModalState {
   busy: boolean;
   error: string;
   manual: string;
+}
+
+export interface CreateRoomModalState {
+  name: string;
+  projectPath: string;
+  hostIds: string[];
+  busy: boolean;
+  error: string;
+}
+
+export interface RoomDetailState {
+  room: Room | null;
+  tasks: unknown[];
+  knowledge: unknown[];
+  team: RoomTeam | null;
+  loading: boolean;
+  busy: boolean;
+  error: string;
 }
 
 export interface LogsModalState {
@@ -140,6 +163,13 @@ export interface State {
   hosts: HostSummary[];
   hostsLoading: boolean;
   hostsError: string;
+
+  rooms: Room[];
+  roomsLoading: boolean;
+  roomsError: string;
+  selectedRoomId: string;
+  createRoomModal: CreateRoomModalState | null;
+  roomDetail: RoomDetailState | null;
 
   chatHostId: string;
   chatAgentId: string;
@@ -204,6 +234,13 @@ export const S: State = {
   hosts: [],
   hostsLoading: false,
   hostsError: "",
+
+  rooms: [],
+  roomsLoading: false,
+  roomsError: "",
+  selectedRoomId: "",
+  createRoomModal: null,
+  roomDetail: null,
 
   chatHostId: "",
   chatAgentId: "",

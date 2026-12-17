@@ -279,6 +279,35 @@ function registerIpc(): void {
   });
   ipcMain.handle("tasks:stopStream", () => { client.stopTaskStream(); });
 
+  ipcMain.handle("rooms:list", () => client.listRooms());
+  ipcMain.handle("rooms:create", (_event, input: unknown) => {
+    const value = input && typeof input === "object" ? input as { name?: unknown; projectPath?: unknown; hostIds?: unknown } : {};
+    return client.createRoom({
+      name: typeof value.name === "string" ? value.name : "",
+      projectPath: typeof value.projectPath === "string" ? value.projectPath : "",
+      hostIds: Array.isArray(value.hostIds) ? value.hostIds.filter((x): x is string => typeof x === "string") : undefined,
+    });
+  });
+  ipcMain.handle("rooms:get", (_event, roomId: unknown) => client.getRoom(String(roomId ?? "")));
+  ipcMain.handle("rooms:rename", (_event, roomId: unknown, name: unknown) =>
+    client.renameRoom(String(roomId ?? ""), String(name ?? "")));
+  ipcMain.handle("rooms:delete", (_event, roomId: unknown) => client.deleteRoom(String(roomId ?? "")));
+  ipcMain.handle("rooms:invite", (_event, roomId: unknown, userId: unknown) =>
+    client.inviteRoomMember(String(roomId ?? ""), String(userId ?? "")));
+  ipcMain.handle("rooms:join", (_event, roomId: unknown) => client.joinRoom(String(roomId ?? "")));
+  ipcMain.handle("rooms:leave", (_event, roomId: unknown) => client.leaveRoom(String(roomId ?? "")));
+  ipcMain.handle("rooms:removeMember", (_event, roomId: unknown, userId: unknown) =>
+    client.removeRoomMember(String(roomId ?? ""), String(userId ?? "")));
+  ipcMain.handle("rooms:getTeam", (_event, roomId: unknown) => client.getRoomTeam(String(roomId ?? "")));
+  ipcMain.handle("rooms:setTeam", (_event, roomId: unknown, team: unknown) =>
+    client.setRoomTeam(String(roomId ?? ""), (team ?? {}) as import("./shared.ts").RoomTeam));
+  ipcMain.handle("rooms:command", (_event, roomId: unknown, cmd: unknown, payload: unknown) => {
+    const value = payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload as Record<string, unknown>
+      : {};
+    return client.roomCommand(String(roomId ?? ""), String(cmd ?? ""), value);
+  });
+
   ipcMain.handle("acp:connect", (_event, hostId: unknown, agentId: unknown) => {
     client.connectAcp(String(hostId ?? ""), String(agentId ?? ""));
   });

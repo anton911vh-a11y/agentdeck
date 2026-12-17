@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
   AgentDraft, AttachedFile, AuthState, BootstrapData, ClientEvent, DesktopBridge, HealthInfo, HostLogs, HostSummary,
-  LoginInput, PairingInfo, TaskInfo, WorkspaceBrowseResult,
+  LoginInput, PairingInfo, Room, RoomTeam, TaskInfo, WorkspaceBrowseResult,
 } from "./shared.ts";
 
 const bridge: DesktopBridge = {
@@ -39,6 +39,21 @@ const bridge: DesktopBridge = {
   cancelTask: (taskId: string) => ipcRenderer.invoke("tasks:cancel", taskId) as Promise<void>,
   startTaskStream: (taskId: string) => ipcRenderer.invoke("tasks:stream", taskId) as Promise<void>,
   stopTaskStream: () => ipcRenderer.invoke("tasks:stopStream") as Promise<void>,
+
+  listRooms: () => ipcRenderer.invoke("rooms:list") as Promise<Room[]>,
+  createRoom: (room: { name: string; projectPath: string; hostIds?: string[] }) =>
+    ipcRenderer.invoke("rooms:create", room) as Promise<Room>,
+  getRoom: (roomId: string) => ipcRenderer.invoke("rooms:get", roomId) as Promise<Room>,
+  renameRoom: (roomId: string, name: string) => ipcRenderer.invoke("rooms:rename", roomId, name) as Promise<Room>,
+  deleteRoom: (roomId: string) => ipcRenderer.invoke("rooms:delete", roomId) as Promise<void>,
+  inviteRoomMember: (roomId: string, userId: string) => ipcRenderer.invoke("rooms:invite", roomId, userId) as Promise<void>,
+  joinRoom: (roomId: string) => ipcRenderer.invoke("rooms:join", roomId) as Promise<Room>,
+  leaveRoom: (roomId: string) => ipcRenderer.invoke("rooms:leave", roomId) as Promise<void>,
+  removeRoomMember: (roomId: string, userId: string) => ipcRenderer.invoke("rooms:removeMember", roomId, userId) as Promise<void>,
+  getRoomTeam: (roomId: string) => ipcRenderer.invoke("rooms:getTeam", roomId) as Promise<RoomTeam>,
+  setRoomTeam: (roomId: string, team: RoomTeam) => ipcRenderer.invoke("rooms:setTeam", roomId, team) as Promise<RoomTeam>,
+  roomCommand: (roomId: string, cmd: string, payload?: Record<string, unknown>) =>
+    ipcRenderer.invoke("rooms:command", roomId, cmd, payload) as Promise<unknown>,
 
   acpConnect: (hostId: string, agentId: string) =>
     ipcRenderer.invoke("acp:connect", hostId, agentId) as Promise<void>,

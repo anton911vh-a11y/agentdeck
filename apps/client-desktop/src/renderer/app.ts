@@ -1,9 +1,10 @@
 import type { ClientEvent } from "../shared.ts";
 import * as Auth from "./auth.ts";
 import * as Chat from "./chat.ts";
-import { renderChatView } from "./chat-view.ts";
+import { renderChatView, updateChatTokenEstimate } from "./chat-view.ts";
 import * as Hosts from "./hosts.ts";
 import { closeModal, renderModal } from "./modals.ts";
+import * as Rooms from "./rooms.ts";
 import { renderSettingsView } from "./settings.ts";
 import { api, esc, fmtDateTime, friendlyError, hooks, originLabel, S, showToast, type View } from "./state.ts";
 import * as Tasks from "./tasks.ts";
@@ -12,6 +13,7 @@ const VIEW_META: Record<View, [string, string]> = {
   hosts: ["Компьютеры", "Управляйте агентами на удалённых компьютерах через Relay"],
   chat: ["Чаты", "Диалоги с DeepSeek Harness, Codex, Claude Code и Antigravity"],
   tasks: ["Задачи", "Запуск CLI-агентов и потоковый вывод с удалённых компьютеров"],
+  rooms: ["Комнаты", "Коллаборативное единое пространство: приглашайте пользователей и работайте над одним проектом"],
   settings: ["Настройки", "Аккаунт, подключённые серверы и информация о приложении"],
 };
 
@@ -57,6 +59,7 @@ function render(): void {
     ["hosts", "Компьютеры", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'],
     ["chat", "Чаты", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>'],
     ["tasks", "Задачи", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>'],
+    ["rooms", "Комнаты", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10 15h4"/></svg>'],
     ["settings", "Настройки", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.08-.08a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08A1.7 1.7 0 0 0 10 5.09V5a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08c.24.62.83 1.03 1.5 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>'],
   ];
 
@@ -64,6 +67,7 @@ function render(): void {
   if (S.view === "hosts") viewHtml = Hosts.renderHostsView();
   else if (S.view === "chat") viewHtml = renderChatView();
   else if (S.view === "tasks") viewHtml = Tasks.renderTasksView();
+  else if (S.view === "rooms") viewHtml = S.roomDetail ? Rooms.roomDetailHtml() : Rooms.renderRoomsView();
   else viewHtml = renderSettingsView();
 
   const topPill = S.view === "chat"
@@ -130,6 +134,7 @@ async function enterApp(): Promise<void> {
   await Hosts.loadHosts(true);
   Hosts.ensureSelections();
   Tasks.ensureTaskSelection();
+  void Rooms.loadRooms();
   if (S.taskHostId) void Tasks.refreshTaskCwdOptions(S.taskHostId);
   Chat.clearChatSelection();
   render();
@@ -176,6 +181,7 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       const view = dataset.view as View;
       if (view === "chat") Chat.openChatView();
       else if (view === "tasks") Tasks.openTasksView();
+      else if (view === "rooms") { S.view = "rooms"; void Rooms.loadRooms(); render(); }
       else {
         S.view = view;
         render();
@@ -185,6 +191,7 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "refresh-all":
     case "refresh-hosts":
       await Hosts.loadHosts(true);
+      void Rooms.loadRooms();
       break;
     case "open-pairing":
       await Hosts.openPairingModal();
@@ -275,6 +282,46 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       closeModal();
       break;
 
+    case "room-create-open":
+      Rooms.openCreateRoomModal();
+      break;
+    case "room-create-save":
+      await Rooms.saveRoomModal();
+      break;
+    case "room-open":
+      await Rooms.openRoom(dataset.room || "");
+      break;
+    case "room-back":
+      Rooms.closeRoomDetail();
+      break;
+    case "room-space-refresh":
+      await Rooms.refreshRoomSpace(dataset.room || "");
+      break;
+    case "room-invite":
+      Rooms.openInviteModal(dataset.room || "");
+      break;
+    case "room-remove-member":
+      await Rooms.removeMember(dataset.room || "", dataset.user || "", dataset.name || "");
+      break;
+    case "room-task-create-open":
+      await Rooms.createRoomTask(dataset.room || "");
+      break;
+    case "room-task-claim":
+      await Rooms.claimRoomTask(dataset.room || "", dataset.task || "");
+      break;
+    case "room-task-finish":
+      await Rooms.finishRoomTask(dataset.room || "", dataset.task || "");
+      break;
+    case "room-leave":
+      await Rooms.leaveRoom(dataset.room || "", dataset.name || "");
+      break;
+    case "room-delete-open":
+      await Rooms.deleteRoom(dataset.room || "", dataset.name || "");
+      break;
+    case "room-rename-open":
+      await Rooms.renameRoom(dataset.room || "", dataset.name || "");
+      break;
+
     case "refresh-chats":
       await Chat.refreshChats();
       break;
@@ -307,6 +354,12 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       break;
     case "toggle-auto":
       await Chat.toggleAuto();
+      break;
+    case "toggle-turn":
+      Chat.toggleTurn(Number(dataset.group));
+      break;
+    case "toggle-thinking":
+      Chat.toggleThinking(Number(dataset.idx));
       break;
     case "auto-continue-toggle":
       await Chat.setAutoContinue(dataset.enabled === "1");
@@ -396,8 +449,8 @@ function bindEvents(): void {
       case "auth-email": S.authEmail = value; break;
       case "auth-password": S.authPassword = value; break;
       case "auth-name": S.authDisplayName = value; break;
-      case "msg-box": S.promptText = value; break;
-      case "task-prompt": S.taskPrompt = value; break;
+      case "msg-box": S.promptText = value; updateChatTokenEstimate(); break;
+      case "task-prompt": S.taskPrompt = value; Tasks.updateTaskEstimate(); break;
       case "task-cwd": S.taskCwd = value; break;
       case "ws-manual": if (S.workspacesModal) S.workspacesModal.manual = value; break;
       case "rename-input": if (S.renameModal) S.renameModal.name = value; break;

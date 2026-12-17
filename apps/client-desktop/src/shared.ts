@@ -108,6 +108,37 @@ export interface TaskInfo {
   bytes?: number;
 }
 
+export type RoomRole = "owner" | "admin" | "member";
+export type RoomTeamMode = "manual" | "auto";
+
+export interface RoomMember {
+  userId: string;
+  displayName: string;
+  email: string;
+  role: RoomRole;
+  joinedAt: string;
+}
+
+export interface RoomTeam {
+  mode: RoomTeamMode;
+  leader?: string;
+  subordinates?: Array<string | { harness: string; ids?: string[] }>;
+  experts?: Record<string, string>;
+  autoFallback?: boolean;
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  projectPath: string;
+  ownerId: string;
+  hostId: string;
+  members: RoomMember[];
+  invitations?: unknown[];
+  team: RoomTeam;
+  createdAt: string;
+}
+
 export interface ChatToolCall {
   id: string;
   name: string;
@@ -253,6 +284,19 @@ export interface DesktopBridge {
   cancelTask(taskId: string): Promise<void>;
   startTaskStream(taskId: string): Promise<void>;
   stopTaskStream(): Promise<void>;
+
+  listRooms(): Promise<Room[]>;
+  createRoom(room: { name: string; projectPath: string; hostIds?: string[] }): Promise<Room>;
+  getRoom(roomId: string): Promise<Room>;
+  renameRoom(roomId: string, name: string): Promise<Room>;
+  deleteRoom(roomId: string): Promise<void>;
+  inviteRoomMember(roomId: string, userId: string): Promise<void>;
+  joinRoom(roomId: string): Promise<Room>;
+  leaveRoom(roomId: string): Promise<void>;
+  removeRoomMember(roomId: string, userId: string): Promise<void>;
+  getRoomTeam(roomId: string): Promise<RoomTeam>;
+  setRoomTeam(roomId: string, team: RoomTeam): Promise<RoomTeam>;
+  roomCommand(roomId: string, cmd: string, payload?: Record<string, unknown>): Promise<unknown>;
 
   acpConnect(hostId: string, agentId: string): Promise<void>;
   acpDisconnect(): Promise<void>;

@@ -3,7 +3,7 @@ import {
   closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { randomId, type AgentInfo, type TaskInfo, type User } from "../../protocol/src/index.ts";
+import { randomId, type AgentInfo, type Room, type TaskInfo, type User } from "../../protocol/src/index.ts";
 
 export interface StoredUser extends User { passwordHash: string; salt: string }
 export interface Session {
@@ -41,6 +41,7 @@ interface Data {
   pairingCodes: Pairing[];
   uiTickets: [];
   tasks: TaskInfo[];
+  rooms: Room[];
 }
 
 export interface StoreOptions {
@@ -58,7 +59,11 @@ export const expires = (ms: number) => new Date(Date.now() + ms).toISOString();
 export const isLive = (date: string) => Date.parse(date) > Date.now();
 
 function freshData(): Data {
-  return { version: 1, users: [], sessions: [], hosts: [], pairingCodes: [], uiTickets: [], tasks: [] };
+  return { version: 1, users: [], sessions: [], hosts: [], pairingCodes: [], uiTickets: [], tasks: [], rooms: [] };
+}
+
+function containsRooms(parsed: Partial<Data> | null): boolean {
+  return Boolean(parsed && Array.isArray(parsed.rooms));
 }
 
 function parseData(raw: string): Data {
@@ -76,6 +81,7 @@ function parseData(raw: string): Data {
     pairingCodes: parsed.pairingCodes,
     uiTickets: [],
     tasks: parsed.tasks,
+    rooms: containsRooms(parsed) ? parsed.rooms! : [],
   };
 }
 

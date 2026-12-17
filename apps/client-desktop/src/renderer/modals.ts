@@ -1,4 +1,5 @@
 import { esc, fmtDateTime, S } from "./state.ts";
+import { createRoomModalHtml } from "./rooms.ts";
 
 function pairingCommand(tab: string): { hint: string; value: string } {
   const modal = S.pairingModal;
@@ -279,6 +280,7 @@ export function renderModal(): void {
   else if (S.deleteAgentModal) html = deleteAgentModalHtml();
   else if (S.newChatModal) html = newChatModalHtml();
   else if (S.addAgentModal) html = addAgentModalHtml();
+  else if (S.createRoomModal) html = createRoomModalHtml();
   root.innerHTML = html;
 }
 
@@ -291,5 +293,6 @@ export function closeModal(): void {
   S.deleteAgentModal = null;
   S.newChatModal = null;
   S.addAgentModal = null;
+  S.createRoomModal = null;
   renderModal();
 }

@@ -2,7 +2,7 @@ import WebSocket from "ws";
 import type { ProfileStore, SessionTokens } from "./store.ts";
 import type {
   AgentDraft, AgentInfo, AuthState, ChatOpenResult, ChatSummary, ClientEvent, HealthInfo, HostLogs, HostSummary,
-  PairingInfo, TaskInfo, User, WorkspaceBrowseResult,
+  PairingInfo, Room, RoomTeam, TaskInfo, User, WorkspaceBrowseResult,
 } from "./shared.ts";
 import { normalizeOrigin } from "./utils.ts";
 
@@ -463,6 +463,80 @@ export class RelayClient {
 
   async cancelTask(taskId: string): Promise<void> {
     await this.request("POST", `/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {});
+  }
+
+  async listRooms(): Promise<Room[]> {
+    const data = await this.request("GET", "/v1/rooms");
+    return Array.isArray(data.rooms) ? data.rooms as Room[] : [];
+  }
+
+  async createRoom(input: { name: string; projectPath: string; hostIds?: string[] }): Promise<Room> {
+    const data = await this.request("POST", "/v1/rooms", input);
+    return data.room as Room;
+  }
+
+  async getRoom(roomId: string): Promise<Room> {
+    const data = await this.request("GET", `/v1/rooms/${encodeURIComponent(roomId)}`);
+    return data.room as Room;
+  }
+
+  async renameRoom(roomId: string, name: string): Promise<Room> {
+    const data = await this.request("PATCH", `/v1/rooms/${encodeURIComponent(roomId)}`, { name });
+    return data.room as Room;
+  }
+
+  async deleteRoom(roomId: string): Promise<void> {
+    await this.request("DELETE", `/v1/rooms/${encodeURIComponent(roomId)}`);
+  }
+
+  async inviteRoomMember(roomId: string, userId: string): Promise<void> {
+    await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/members`, { userId });
+  }
+
+  async joinRoom(roomId: string): Promise<Room> {
+    const data = await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/join`);
+    return data.room as Room;
+  }
+
+  async leaveRoom(roomId: string): Promise<void> {
+    await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/leave`);
+  }
+
+  async removeRoomMember(roomId: string, userId: string): Promise<void> {
+    await this.request("DELETE", `/v1/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`);
+  }
+
+  async getRoomTeam(roomId: string): Promise<RoomTeam> {
+    const data = await this.request("GET", `/v1/rooms/${encodeURIComponent(roomId)}/team`);
+    return data.team as RoomTeam;
+  }
+
+  async setRoomTeam(roomId: string, team: RoomTeam): Promise<RoomTeam> {
+    const data = await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/team`, team);
+    return data.team as RoomTeam;
+  }
+
+  async roomCommand(roomId: string, cmd: string, payload: Record<string, unknown> = {}): Promise<unknown> {
+    const base = `/v1/rooms/${encodeURIComponent(roomId)}`;
+    const taskId = typeof payload.taskId === "string" ? payload.taskId : "";
+    if (cmd === "rooms.tasks.create") {
+      return this.request("POST", `${base}/tasks`, payload);
+    }
+    if (cmd === "rooms.tasks.claim" || cmd === "rooms.tasks.finish") {
+      const action = cmd === "rooms.tasks.claim" ? "claim" : "finish";
+      const body: Record<string, unknown> = { ...payload };
+      delete body.taskId;
+      return this.request("POST", `${base}/tasks/${encodeURIComponent(taskId)}/${action}`, body);
+    }
+    if (cmd === "rooms.tasks.list") {
+      const data = await this.request("GET", `${base}/tasks`);
+      return data;
+    }
+    if (cmd === "rooms.knowledge.list") {
+      const data = await this.request("GET", `${base}/knowledge`);
+      return data;
+    }
+    throw new Error(`Неизвестная комнатная команда ${cmd}`);
   }
 
   private socketUrl(path: string): URL {

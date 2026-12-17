@@ -325,6 +325,51 @@ export interface TaskInfo {
   bytes?: number;
 }
 
+/* ------------------------------------------------------------------ */
+/* Rooms (collaborative shared space)                                  */
+/* ------------------------------------------------------------------ */
+
+export type RoomRole = "owner" | "admin" | "member";
+export type RoomTeamMode = "manual" | "auto";
+
+export interface RoomMember {
+  userId: string;
+  displayName: string;
+  email: string;
+  role: RoomRole;
+  joinedAt: IsoDate;
+}
+
+export interface RoomInvitation {
+  userId: string;
+  issuedBy: string;
+  createdAt: IsoDate;
+  expiresAt: IsoDate;
+  used: boolean;
+}
+
+export interface RoomTeam {
+  mode: RoomTeamMode;
+  leader?: string;
+  subordinates?: Array<string | { harness: string; ids?: string[] }>;
+  experts?: Record<string, string>;
+  autoFallback?: boolean;
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  projectPath: string;
+  ownerId: string;
+  hostId: string;
+  members: RoomMember[];
+  invitations: RoomInvitation[];
+  team: RoomTeam;
+  createdAt: IsoDate;
+}
+
+export interface RoomTeamView extends RoomTeam {}
+
 export interface TranscriptEntry {
   seq: number;
   at: IsoDate;

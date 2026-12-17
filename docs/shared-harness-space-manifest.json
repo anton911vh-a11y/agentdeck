@@ -1,0 +1,69 @@
+{
+  "name": "shared-harness-space",
+  "title": "Единое пространство знаний и задач для нескольких Harness-агентов",
+  "version": "0.0.18",
+  "status": "implemented-in-app",
+  "createdAt": "2026-12-17",
+  "spaceRoot": "~/.agentdeck/shared",
+  "directories": {
+    "knowledge": "общие знания и _drafts/<agent>/",
+    "tasks": "queue.jsonl, <taskId>.json, <taskId>.result.json, <taskId>.shared.json",
+    "locks": "<resource>.lock/info (advisory, ttl 300000 ms)",
+    "agents": "registry.json — каталог, состав команды, режим, эксперты",
+    "events": "events.jsonl — append-only журнал",
+    "meta": "manifest.json, guide"
+  },
+  "rooms": {
+    "description": "Комната объединяет несколько пользователей под одним проектом; контейнер единого пространства, scoped к roomId. Роли: owner/admin/member. Владелец создаёт комнату и приглашает пользователей, все работают над одним projectPath на ведущем хосте. Команда агентов (manual/auto) у комнаты своя — agents/rooms/<roomId>/registry.json.",
+    "stored": "store.rooms (name, projectPath, ownerId, hostId, admins[], members[], invitations[], team)",
+    "routes": ["GET/POST /v1/rooms", "PATCH/DELETE /v1/rooms/{id}", "POST /v1/rooms/{id}/members|join", "DELETE /v1/rooms/{id}/members/{userId}", "GET/POST /v1/rooms/{id}/team", "GET/POST /v1/rooms/{id}/tasks", "GET /v1/rooms/{id}/knowledge"]
+  },
+  "teamModes": {
+    "manual": {
+      "description": "Старшего и подчинённых назначает человек: leader — любая модель любого Harness; subordinates — чекбоксы моделей или целых Harness ({harness:'...'} разворачивается во все его модели)",
+      "fields": ["leader", "subordinates", "assignedBy=user", "assignedAt"],
+      "events": ["team.assigned"]
+    },
+    "auto": {
+      "description": "Агенты сами выбирают старшего (weight → capabilities → id), строят карту экспертов по skills и могут позвать эксперта из каталога моделей (expertOnly)",
+      "fields": ["leader", "subordinates", "experts", "assignedBy=agents", "assignedAt"],
+      "events": ["team.auto_elected", "expert.summoned"]
+    }
+  },
+  "catalog": [
+    { "id": "cloudcode-01", "harness": "Claude Code", "model": "claude-sonnet-4.6", "skills": ["orchestrate", "review", "android"], "weight": 3 },
+    { "id": "agy-01", "harness": "Antigravity", "model": "gemini-2.5-pro", "skills": ["manifest", "android"], "weight": 2 },
+    { "id": "codex-01", "harness": "Codex", "model": "gpt-5-codex", "skills": ["sign", "macos"], "weight": 2 },
+    { "id": "dsh-01", "harness": "DeepSeek Harness", "model": "deepseek-v4.1", "skills": ["lint", "gradle"], "weight": 1 },
+    { "id": "dsh-02", "harness": "DeepSeek Harness", "model": "deepseek-v4.1", "skills": ["gradle", "lint"], "weight": 1 },
+    { "id": "expert-01", "harness": "Claude Code", "model": "claude-opus-4.6", "skills": ["security", "review"], "weight": 0, "expertOnly": true }
+  ],
+  "deliverables": {
+    "reviewDoc": "docs/shared-harness-space-review.md",
+    "prototypes": [
+      "shared-prototype.mjs",
+      "shared-prototype-v2.mjs",
+      "shared-prototype-v3.mjs",
+      "shared-prototype-v4.mjs"
+    ],
+    "manifest": "docs/shared-harness-space-manifest.json"
+  },
+  "checks": [
+    "v1: 2 агента, параллельные ветки, слияние, перевыборы 1 мс, 3-way merge, events воспроизводимы",
+    "v2: 4 агента, раздача по capabilities/cwd, 4 ветки, слияние",
+    "v3: ручной состав — старший cloudcode-01, подчинённые agy-01+codex-01; раздача только среди выбранных; целый Harness разворачивается; смена старшего вручную",
+    "v4: ручной + авто режимы; авто-старший cloudcode-01, карта экспертов (manifest=agy-01, sign=codex-01, gradle=dsh-02, lint=dsh-02 и др.), вызов expert-01 (Claude Code/claude-opus-4.6) под skill=security, 30 событий events.jsonl"
+  ],
+  "eventTypes": [
+    "task.created", "task.assigned", "task.unassigned", "task.claimed", "task.done", "task.accepted", "task.stuck", "task.escalated",
+    "lock.acquired", "lock.released", "lock.stolen",
+    "team.assigned", "team.changed", "team.auto_elected", "expert.summoned", "leader.fallback",
+    "knowledge.published", "knowledge.conflict", "conflict", "vote"
+  ],
+  "limitations": [
+    "Прототип: агенты — конфигурации (заглушки), реальные ACP-процессы Harness (dsh --profile acp, agy acp, codex app-server, opencode acp) не поднимались",
+    "3-way merge — упрощённая конкатенация без checksum-верификации",
+    "heartbeat/эскалация task.stuck не запущены как фоновый цикл",
+    "мульти-машина через relay, Android UI и шифрование папки — вне MVP"
+  ]
+}

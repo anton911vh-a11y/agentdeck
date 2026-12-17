@@ -18,6 +18,7 @@ import {
 import { Notifier } from "./notify.ts";
 import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host } from "./store.ts";
+import { Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
 import { PWA_ICON_SVG, PWA_MANIFEST, PWA_SW, WEB_CLIENT_HTML, WEB_CLIENT_JS } from "./webClient.ts";
@@ -136,6 +137,7 @@ export async function createRelayServer(options: RelayOptions) {
   let origin = options.publicUrl ? publicOrigin(options.publicUrl) : undefined;
   const store = new Store(options.dataDir, options.secret);
   const tasks = new Tasks(store);
+  const rooms = new Rooms(store);
   const limits = new RateLimits();
   const notifier = options.notifier ?? new Notifier();
   const tunnels = new Map<string, Tunnel>();
@@ -624,6 +626,77 @@ export async function createRelayServer(options: RelayOptions) {
     }
     const hostPath = HOST_PATH.exec(pathname);
     if (hostPath) return hostRequest(req, res, owns(user.id, hostPath[1]), hostPath[2]);
+
+    const roomService = (roomId: string) => {
+      const room = rooms.get(roomId, user.id);
+      const tunnel = connected(room.hostId);
+      // Комнатные команды к хосту scoped к roomId.
+      const roomCommand = (cmd: string, payload: unknown) =>
+        tunnel.command(cmd, { ...(asObject(payload) ?? {}), roomId: room.id });
+      return { room, roomCommand };
+    };
+
+    // Rooms: коллаборативное единое пространство
+    if (pathname === "/v1/rooms" && method === "GET") {
+      return json(res, 200, { rooms: rooms.list(user.id) });
+    }
+    if (pathname === "/v1/rooms" && method === "POST") {
+      return json(res, 201, { room: rooms.create(user.id, await readBody(req), user.displayName, user.email) });
+    }
+    const roomPath = /^\/v1\/rooms\/([^/]+)(?:\/(.*))?$/.exec(pathname);
+    if (roomPath) {
+      const roomId = decodeURIComponent(roomPath[1]);
+      const suffix = roomPath[2];
+      if (!suffix) {
+        if (method === "GET") return json(res, 200, { room: rooms.get(roomId, user.id) });
+        if (method === "PATCH") return json(res, 200, { room: rooms.rename(roomId, user.id, await readBody(req)) });
+        if (method === "DELETE") { rooms.remove(roomId, user.id); return json(res, 204); }
+        throw notFound();
+      }
+      if (suffix === "join" && method === "POST") {
+        return json(res, 200, { room: rooms.join(roomId, user.id, user.displayName, user.email) });
+      }
+      if (suffix === "leave" && method === "POST") { rooms.leave(roomId, user.id); return json(res, 204); }
+      if (suffix === "members" && method === "POST") {
+        rooms.invite(roomId, user.id, await readBody(req));
+        return json(res, 200, { ok: true });
+      }
+      const memberPath = /^members\/([^/]+)$/.exec(suffix);
+      if (memberPath && method === "DELETE") {
+        rooms.removeMember(roomId, user.id, decodeURIComponent(memberPath[1]));
+        return json(res, 204);
+      }
+      if (suffix === "team") {
+        if (method === "GET") return json(res, 200, { team: rooms.getTeam(roomId, user.id) });
+        if (method === "POST") return json(res, 200, { team: rooms.updateTeam(roomId, user.id, await readBody(req)) });
+      }
+      if (suffix === "tasks" && method === "GET") {
+        const { roomCommand } = roomService(roomId);
+        return json(res, 200, await roomCommand("rooms.tasks.list", {}));
+      }
+      if (suffix === "tasks" && method === "POST") {
+        const { room, roomCommand } = roomService(roomId);
+        const body = await readBody(req);
+        return json(res, 201, await roomCommand("rooms.tasks.create", body));
+      }
+      if (suffix === "knowledge" && method === "GET") {
+        const { roomCommand } = roomService(roomId);
+        return json(res, 200, await roomCommand("rooms.knowledge.list", {}));
+      }
+      if (suffix && suffix.startsWith("tasks/")) {
+        const { roomCommand } = roomService(roomId);
+        const taskPath = /^tasks\/([^/]+)(?:\/(.+))?$/.exec(suffix)!;
+        const taskId = decodeURIComponent(taskPath[1]);
+        const action = taskPath[2];
+        if (action === "claim" && method === "POST") {
+          return json(res, 200, await roomCommand("rooms.tasks.claim", { taskId }));
+        }
+        if (action && method === "POST") {
+          return json(res, 200, await roomCommand(`rooms.tasks.${action}`, { taskId, ...(roomService(roomId) && {}), ...asObject(await readBody(req).catch(() => ({}))) }));
+        }
+        throw notFound();
+      }
+    }
     const taskPath = /^\/v1\/tasks\/([^/]+)(\/cancel)?$/.exec(pathname);
     if (taskPath) {
       const task = taskFor(taskPath[1], user.id);

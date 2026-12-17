@@ -6,6 +6,7 @@ import { type CmdFrame, type HostInfo, type TunnelFrame } from "@agentdeck/proto
 import { AcpManager } from "./acpManager.ts";
 import { AutoContinueManager } from "./chats/autoContinue.ts";
 import { AgentRegistry } from "./agentRegistry.ts";
+import { RoomSpace } from "./roomSpace.ts";
 import { bootstrapAntigravity } from "./antigravityAgent.ts";
 import { cli, daemonStatusPath, isAlive, PLATFORM } from "./cli.ts";
 import { loadConfig, saveConfig, writeJson, type HostConfig } from "./config.ts";
@@ -53,6 +54,15 @@ async function run(config: HostConfig, home: string): Promise<void> {
       publishStatus();
       emit("agents.changed", { agents: registry.list() });
     }, () => logger.warn("Skipped an invalid agent in config.json"));
+    const rooms = new Map<string, RoomSpace>();
+    const roomSpace = (roomId: string): RoomSpace => {
+      let space = rooms.get(roomId);
+      if (!space) {
+        space = new RoomSpace(home, roomId);
+        rooms.set(roomId, space);
+      }
+      return space;
+    };
     const dsh = new DshWebSupervisor();
     const acp = new AcpManager(home, config.allowedWorkspaces, (id, value, error) => registry.status(id, value, error), logger,
       undefined, event => emit("agent.notification", event), () => dsh.stop());
@@ -131,6 +141,15 @@ async function run(config: HostConfig, home: string): Promise<void> {
 
     async function command(frame: CmdFrame, route: UiRoute): Promise<unknown> {
       const data = record(frame.payload ?? {});
+      if (typeof frame.cmd === "string" && frame.cmd.startsWith("rooms.")) {
+        const roomId = string(data.roomId, "roomId");
+        const space = roomSpace(roomId);
+        if (frame.cmd === "rooms.agents.sync") {
+          return await serial(roomId, async () =>
+            { await space.syncCatalog(registry.list()); return { agents: await space.listAgents() }; });
+        }
+        return await serial(roomId, async () => space.dispatch(frame.cmd, data));
+      }
       switch (frame.cmd) {
         case "host.info": return info();
         case "agents.list": return { agents: registry.list() };
