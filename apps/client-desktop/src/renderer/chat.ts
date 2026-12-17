@@ -579,6 +579,35 @@ export function quoteMessage(index: number): void {
   hooks.render();
 }
 
+export function toggleTurn(groupIdx: number): void {
+  // groupIdx is the index of the first item of the turn in S.items.
+  if (groupIdx < 0 || groupIdx >= S.items.length) return;
+  const target = S.items[groupIdx];
+  const role = target.role;
+  if (role !== "assistant" && role !== "thinking" && role !== "tool") return;
+  // Find the turn's first item (walk back while consecutive agent items).
+  let start = groupIdx;
+  while (start > 0) {
+    const prev = S.items[start - 1].role;
+    if (prev !== "assistant" && prev !== "thinking" && prev !== "tool") break;
+    start--;
+  }
+  const collapsed = !target._collapsed;
+  for (let k = start; k < S.items.length; k++) {
+    const r = S.items[k].role;
+    if (r !== "assistant" && r !== "thinking" && r !== "tool") break;
+    S.items[k]._collapsed = collapsed;
+  }
+  hooks.render();
+}
+
+export function toggleThinking(index: number): void {
+  const item = S.items[index];
+  if (!item || item.role !== "thinking") return;
+  item._expanded = !item._expanded;
+  hooks.render();
+}
+
 export async function changeModel(configId: string, value: string): Promise<void> {
   if (!S.room || !configId) return;
   try {

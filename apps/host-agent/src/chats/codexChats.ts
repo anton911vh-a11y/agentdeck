@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isDangerousCommand, isWithinCwd } from "@agentdeck/acp-bridge";
 import type {
   AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage,
   ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
 } from "@agentdeck/protocol";
-import { basename, extname, sep } from "node:path";
+import { basename, extname, join, sep } from "node:path";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { stageAttachments, uploadsDir } from "./attachments.ts";
 import { CodexAppServer, type CodexAppServerOptions } from "./codexAppServer.ts";
@@ -769,7 +769,91 @@ export class CodexChats implements CustomChatBackend {
       if (!cursor || cursors.has(cursor)) break;
       cursors.add(cursor);
     } while (cursor);
+
+    // If the app-server returns nothing (thread store not reachable via the stdio
+    // connection), fall back to the local Codex Desktop catalog (session_index.jsonl)
+    // so every main user chat still appears instead of a partial/empty list.
+    const local = this.localCatalog();
+    for (const chat of local) {
+      if (!seen.has(chat.id)) chats.push(chat);
+    }
     return newestFirst(chats);
+  }
+
+  /** Reads chats straight from the Codex Desktop catalog (`~/.codex/session_index.jsonl`). */
+  private localCatalog(): ChatSummary[] {
+    const out: ChatSummary[] = [];
+    try {
+      const indexPath = join(this.deckHome, "session_index.jsonl");
+      const lines = readFileSync(indexPath, "utf8").split("\n").filter(Boolean);
+      const byId = new Map<string, string>();
+      for (const line of lines) {
+        try {
+          const rec = asRecord(JSON.parse(line));
+          const id = asText(rec.id);
+          if (id) byId.set(id, asText(rec.thread_name) ?? "");
+        } catch { /* skip malformed */ }
+      }
+      const sessionMeta = this.localSessionMeta();
+      for (const [id, title] of byId) {
+        if (title.endsWith(" · телефон")) continue;
+        const meta = sessionMeta.get(id);
+        const cwd = meta?.cwd;
+        if (!cwd) continue;
+        if (out.some(c => c.id === id)) continue;
+        out.push({
+          id, cwd, title: title || meta?.title || "Чат Codex",
+          updatedAt: meta?.updatedAt, model: meta?.model, source: "codex", agentId: "codex",
+          project: basename(cwd), projectPath: cwd, main: true,
+        });
+      }
+    } catch { /* no local catalog */ }
+    return out;
+  }
+
+  private localSessionMeta(): Map<string, { cwd?: string; title?: string; updatedAt?: string; model?: string }> {
+    const map = new Map<string, { cwd?: string; title?: string; updatedAt?: string; model?: string }>();
+    const base = join(this.deckHome, "sessions");
+    const walk = (dir: string): void => {
+      let entries: import("node:fs").Dirent[];
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile() && entry.name.endsWith(".jsonl")) this.parseSessionRollout(full, map);
+      }
+    };
+    walk(base);
+    return map;
+  }
+
+  private parseSessionRollout(file: string, map: Map<string, { cwd?: string; title?: string; updatedAt?: string; model?: string }>): void {
+    try {
+      const data = readFileSync(file, "utf8").split("\n").filter(Boolean);
+      let id: string | undefined;
+      const meta: { cwd?: string; title?: string; updatedAt?: string; model?: string } = {};
+      let lastUser = "";
+      for (const line of data) {
+        try {
+          const rec = asRecord(JSON.parse(line));
+          if (rec.type === "session_meta") {
+            const p = asRecord(rec.payload);
+            id = asText(p.session_id) ?? asText(p.id);
+            meta.cwd = asText(p.cwd);
+            meta.model = asText(p.model);
+            const ts = asText(p.timestamp);
+            if (ts) meta.updatedAt = ts.endsWith("Z") ? ts : ts + "Z";
+          } else if (rec.type === "user" || rec.type === "user_message") {
+            const text = asText(asRecord(rec.message)?.text) ?? asText(rec.text) ?? "";
+            if (text && text.length > lastUser.length) lastUser = text;
+          }
+        } catch { /* skip */ }
+      }
+      if (id && meta.cwd) {
+        if (!meta.title) meta.title = lastUser ? lastUser.slice(0, 120) : id.slice(0, 12);
+        map.set(id, meta);
+      }
+    } catch { /* unreadable */ }
   }
 
   private threadOptionsFor(pref: SessionSettings) {

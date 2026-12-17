@@ -1,6 +1,20 @@
 import { agentKindLabel } from "../utils.ts";
 import { attachmentPreview } from "./chat.ts";
 import { chatAgentsOf, currentHost, esc, fmtDateTime, fmtTime, renderMarkdown, S, type ConfigOption } from "./state.ts";
+import { estimateTokens } from "./tokens.ts";
+
+function chatTokenEstimateHtml(): string {
+  const prompt = S.promptText;
+  if (!prompt.trim()) return "Введите сообщение, чтобы увидеть примерный расход токенов";
+  const tokens = estimateTokens(prompt).toLocaleString("ru-RU");
+  return `Расход на это сообщение: ~${tokens} ток. (грубая оценка)`;
+}
+
+/** Live-update the token estimate under the composer. */
+export function updateChatTokenEstimate(): void {
+  const el = document.getElementById("chat-token-estimate");
+  if (el) el.innerHTML = chatTokenEstimateHtml();
+}
 
 function quotaBadgeHtml(): string {
   const quota = S.quota;
@@ -30,7 +44,7 @@ function modelSelectHtml(): string {
 function messageHtml(index: number): string {
   const item = S.items[index];
   if (item.role === "tool") {
-    return `<details class="msg tool">
+    return `<details class="msg tool" ${item._expanded ? "open" : ""}>
       <summary>${esc(item.title || "Инструмент")}${item.status ? ` <span class="muted">· ${esc(item.status)}</span>` : ""}</summary>
       ${item.detail ? `<pre>${esc(item.detail)}</pre>` : ""}
     </details>`;
@@ -44,7 +58,74 @@ function messageHtml(index: number): string {
         <button class="btn tiny" type="button" data-action="branch-msg" data-idx="${index}">Форк</button>
       </div>`
     : "";
-  return `<div class="msg ${esc(item.role)}">${images}<div>${renderMarkdown(item.text || "")}</div>${actions}</div>`;
+  const body = `<div>${renderMarkdown(item.text || "")}</div>${actions}`;
+  if (item.role === "thinking") {
+    const open = item._expanded;
+    return `<div class="msg thinking">
+      <button class="thinking-toggle" type="button" data-action="toggle-thinking" data-idx="${index}" title="${open ? "Свернуть рассуждение" : "Показать рассуждение"}">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(${open ? 180 : 0}deg)"><path d="M6 9l6 6 6-6"/></svg>
+        <span>${open ? "Свернуть рассуждение" : "Рассуждение"}</span>
+      </button>
+      ${open ? `<div class="thinking-body">${renderMarkdown(item.text || "")}</div>` : ""}
+    </div>`;
+  }
+  return `<div class="msg ${esc(item.role)}">${images}${body}</div>`;
+}
+
+function isAgentTurnItem(item: import("./state.ts").ChatItem): boolean {
+  return item.role === "assistant" || item.role === "thinking" || item.role === "tool";
+}
+
+function groupCount(items: import("./state.ts").ChatItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.role === "tool") count++;
+    else if (item.role === "assistant" && item.text) count++;
+    else if (item.role === "thinking") count++;
+  }
+  return count;
+}
+
+function turnLabel(items: import("./state.ts").ChatItem[]): string {
+  const hasTools = items.some(item => item.role === "tool");
+  const hasText = items.some(item => item.role === "assistant" && item.text);
+  const hasThinking = items.some(item => item.role === "thinking");
+  if (hasTools && (hasText || hasThinking)) return "Ход агента (действия + ответ)";
+  if (hasTools) return "Действия агента";
+  return "Ход агента";
+}
+
+function turnHeaderHtml(groupIdx: number, label: string, count: number, open: boolean): string {
+  return `
+    <div class="turn-head" data-action="toggle-turn" data-group="${groupIdx}" role="button" tabindex="0">
+      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(${open ? 180 : 0}deg);transition:transform .15s"><path d="M6 9l6 6 6-6"/></svg>
+      <span class="turn-label">${esc(label)}</span>
+      ${count ? `<span class="turn-count muted">${count}</span>` : ""}
+    </div>
+    <div class="turn-body ${open ? "" : "hidden"}">`;
+}
+
+export function groupsHtml(items: import("./state.ts").ChatItem[], startIndex: number): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const item = items[i];
+    if (!isAgentTurnItem(item)) {
+      out.push(messageHtml(startIndex + i));
+      i++;
+      continue;
+    }
+    // Find the end of the agent turn (consecutive thinking/tool/assistant items).
+    let j = i;
+    while (j < items.length && isAgentTurnItem(items[j])) j++;
+    const group = items.slice(i, j);
+    const collapsed = Boolean((group[0] as { _collapsed?: boolean })._collapsed);
+    out.push(turnHeaderHtml(startIndex + i, turnLabel(group), groupCount(group), !collapsed));
+    for (let k = i; k < j; k++) out.push(messageHtml(startIndex + k));
+    out.push("</div>");
+    i = j;
+  }
+  return out.join("");
 }
 
 function approvalsHtml(): string {
@@ -133,7 +214,7 @@ function roomHtml(hostId: string): string {
       ? `<div class="chat-notice"><span class="grow">${esc(S.quota.warningMessage || "Использовано больше 85% лимита")}</span></div>`
       : "";
   const messages = S.items.length
-    ? S.items.map((_, index) => messageHtml(index)).join("")
+    ? groupsHtml(S.items, 0)
     : `<div class="empty"><b>Начало диалога</b>Напишите сообщение ниже${room.cwd ? ` · проект <span class="mono">${esc(room.cwd)}</span>` : ""}.</div>`;
 
   const composer = room.readOnly ? "" : `
@@ -152,7 +233,7 @@ function roomHtml(hostId: string): string {
       </div>
       <textarea id="msg-box" rows="2" placeholder="Сообщение агенту… (Enter — отправить, Shift+Enter — новая строка)" ${S.prompting ? "disabled" : ""}>${esc(S.promptText)}</textarea>
       <div class="row between">
-        <span class="muted small">${S.attachments.length ? `Вложений: ${S.attachments.length}` : "Можно прикрепить изображения и файлы"}</span>
+        <span class="muted small" id="chat-token-estimate">${chatTokenEstimateHtml()}</span>
         ${S.prompting
           ? '<button class="btn small danger" type="button" data-action="stop-prompt">Остановить</button>'
           : '<button class="btn small primary" type="button" data-action="send-prompt">Отправить (Enter)</button>'}

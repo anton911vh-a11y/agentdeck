@@ -5,6 +5,7 @@ import { discoverAntigravity, supportsRemoteControl } from "./antigravityAgent.t
 import { discoverDsh, dshAcpArgs, dshBaseArgs, dshEnvironment } from "./dshAgent.ts";
 import { discoverOpencode } from "./opencodeAgent.ts";
 import { discoverMultiTool } from "./multitoolAgent.ts";
+import { discoverZcode, zcodeEnv } from "./zcodeAgent.ts";
 import { loadConfig, saveConfig, type HostConfig, type StoredAgent } from "./config.ts";
 import { findExecutable, HostError, optionalString, probe, record, string, validateCwd, versionFrom } from "./util.ts";
 
@@ -37,6 +38,7 @@ export async function discoverAgents(): Promise<Agent[]> {
     { id: "antigravity", name: "Antigravity", kind: "acp", command: discoverAntigravity(), args: ["acp"] },
     { id: "opencode", name: "OpenCode", kind: "acp", command: discoverOpencode(), args: ["acp"] },
     { id: "multitool", name: "MultiTool", kind: "exec" as const, command: discoverMultiTool(), args: [] },
+    { id: "zcode", name: "ZCode", kind: "exec" as const, command: discoverZcode(), args: [] },
     ...execDefaults.map(([id, name, args]) => ({
       id, name, kind: "exec" as const,
       command: findExecutable(id, extraDirsFor(id)),
@@ -44,15 +46,20 @@ export async function discoverAgents(): Promise<Agent[]> {
     })),
   ] as const;
   const found = await Promise.all(candidates.map(async candidate => {
-    const command = await candidate.command;
+    const discovered = await candidate.command;
+    const command = typeof discovered === "string" ? discovered : discovered?.command;
     if (!command) return undefined;
-    const env = candidate.id === "dsh" ? dshEnvironment(command) : undefined;
+    const env = candidate.id === "dsh" ? dshEnvironment(command)
+      : candidate.id === "zcode" ? zcodeEnv(command) : undefined;
     const versionArgs = candidate.id === "dsh" ? [...dshBaseArgs(command), "--version"] : ["--version"];
     const [version, remoteControl] = await Promise.all([
       candidate.id === "multitool" ? undefined : probe(command, versionArgs, env).then(versionFrom),
       candidate.id === "antigravity" ? supportsRemoteControl(command) : undefined,
     ]);
-    const args = candidate.id === "dsh" ? [...dshBaseArgs(command), ...(await dshAcpArgs(command))] : [...candidate.args];
+    const resolvedArgs = !(typeof discovered === "string") && discovered
+      ? discovered.args : undefined;
+    const args = candidate.id === "dsh" ? [...dshBaseArgs(command), ...(await dshAcpArgs(command))]
+      : resolvedArgs ?? [...candidate.args];
     const supportsChat = candidate.kind === "acp" || candidate.id === "codex" || candidate.id === "claude" || candidate.id === "multitool";
     const agent: Agent = {
       info: {

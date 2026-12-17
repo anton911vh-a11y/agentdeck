@@ -3,6 +3,7 @@ import { tailText, taskStatusLabel } from "../utils.ts";
 import {
   agentById, api, esc, execAgentsOf, fmtDateTime, friendlyError, hooks, S, showToast, type TaskHistoryEntry,
 } from "./state.ts";
+import { renderTokenEstimate } from "./tokens.ts";
 
 function historyStorageKey(): string {
   return `agentdeck-desktop-tasks:${S.auth?.origin || "local"}:${S.auth?.user?.id || "anon"}`;
@@ -340,6 +341,7 @@ export function renderTasksView(): string {
         <span>Задача</span>
         <textarea id="task-prompt" rows="4" placeholder="Что должен сделать агент?">${esc(S.taskPrompt)}</textarea>
       </label>
+      <div id="task-token-estimate">${renderTokenEstimate(S.taskPrompt, S.hosts)}</div>
       ${S.taskError ? `<div class="error-box">${esc(S.taskError)}</div>` : ""}
       <div class="row">
         <button class="btn primary" type="button" data-action="task-start" ${S.taskCreating || !agents.length ? "disabled" : ""}>
@@ -375,4 +377,11 @@ export function renderTasksView(): string {
         <div class="task-history">${history}</div>
       </div>
     </div>`;
+}
+
+/** Re-render the token-estimate panel in place as the prompt changes. */
+export function updateTaskEstimate(): void {
+  const el = document.getElementById("task-token-estimate");
+  if (!el) return;
+  el.innerHTML = renderTokenEstimate(S.taskPrompt, S.hosts);
 }
