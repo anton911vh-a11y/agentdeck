@@ -78,6 +78,26 @@ internal fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitiv
     val clean: Boolean = true,
 )
 @Serializable internal data class HostLogs(val lines: List<String> = emptyList(), val path: String = "")
+@Serializable internal data class RoomMember(
+    val userId: String, val displayName: String = "", val email: String = "",
+    val role: String = "member", val joinedAt: String = "",
+)
+@Serializable internal data class RoomSubordinate(val harness: String = "", val model: String? = null)
+@Serializable internal data class RoomTeam(
+    val mode: String = "manual", val leader: String? = null,
+    val experts: Map<String, String>? = null,
+    val subordinates: List<JsonElement>? = null,
+    val autoFallback: Boolean = false,
+)
+@Serializable internal data class Room(
+    val id: String, val name: String, val projectPath: String = "",
+    val ownerId: String = "", val hostId: String = "", val members: List<RoomMember> = emptyList(),
+    val team: RoomTeam? = null, val createdAt: String = "",
+)
+@Serializable internal data class RoomTask(
+    val id: String, val title: String = "", val status: String = "open",
+    val assignee: String? = null, val outcome: String? = null,
+)
 @Serializable internal data class SubagentModelRef(val provider: String, val model: String, val label: String? = null)
 @Serializable internal data class SubagentSettings(
     val enabled: Boolean = false,

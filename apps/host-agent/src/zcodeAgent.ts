@@ -1,25 +1,33 @@
-import { existsSync, readdirSync } from "node:fs";
-import { homedir, platform } from "node:os";
-import { basename, join } from "node:path";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { findExecutable, probe, versionFrom } from "./util.ts";
 
 /**
  * Locate the ZCode CLI (`zcode`, Z.AI's coding agent harness for GLM).
  *
  * ZCode ships as a desktop app (Electron) with a bundled CLI entry point
- * (`Contents/Resources/glm/zcode.cjs`) that supports exec mode via `--prompt`
- * and a stdio `app-server`. CLI-only installs put a `zcode` binary on PATH.
+ * (`Contents/Resources/glm/zcode.cjs`) that supports exec mode via `--prompt`.
+ * CLI-only installs put a `zcode` binary on PATH.
  */
+export interface ZcodeDiscovery {
+  command: string;
+  args: string[];
+  /** Args that print the harness version (for node-run scripts the CLI path comes first). */
+  versionArgs?: string[];
+  env?: Record<string, string>;
+}
+
 export async function discoverZcode(
   platformName: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
-): Promise<{ command: string; args: string[]; env?: Record<string, string> } | undefined> {
+): Promise<ZcodeDiscovery | undefined> {
   const candidates: string[] = [];
   const push = (value?: string) => { if (value) candidates.push(value); };
 
   // CLI on PATH first.
-  if (await findExecutable("zcode")) return { command: "zcode", args: ["--prompt", "{prompt}"] };
+  if (await findExecutable("zcode")) return { command: "zcode", args: ["--prompt", "{prompt}"], versionArgs: ["--version"] };
 
   // Bundled CLI inside the desktop app bundle.
   const appResourceRoots: string[] = [];
@@ -36,25 +44,38 @@ export async function discoverZcode(
 
   for (const root of appResourceRoots) {
     const cli = join(root, "glm", "zcode.cjs");
-    if (existsSync(cli)) return thisBundle(cli);
+    if (existsSync(cli)) return thisBundle(cli, platformName, env, home);
     // Some layouts keep the CLI at <root>/bin or <root>/cli.
     let scripts: string[] = [];
     try { scripts = readdirSync(join(root, "cli")); } catch { /* no cli dir */ }
     const maybeScript = scripts.find(entry => entry === "zcode.cjs" || entry === "zcode".concat(platformName === "win32" ? ".exe" : ""));
-    if (maybeScript) return thisBundle(join(root, "cli", maybeScript));
+    if (maybeScript) return thisBundle(join(root, "cli", maybeScript), platformName, env, home);
   }
 
   // ~/.zcode/bin installs
   push(join(home, ".zcode", "bin", "zcode" + (platformName === "win32" ? ".exe" : "")));
   for (const candidate of candidates) {
     const found = await findExecutable(candidate);
-    if (found) return { command: found, args: ["--prompt", "{prompt}"] };
+    if (found) return { command: found, args: ["--prompt", "{prompt}"], versionArgs: ["--version"] };
   }
   return undefined;
 }
 
-function thisBundle(cli: string): { command: string; args: string[]; env: Record<string, string> } {
-  return { command: cli, args: ["--prompt", "{prompt}"], env: zcodeEnv(cli) };
+/**
+ * The bundled CLI is a Node script (`zcode.cjs`), not a native binary: spawn
+ * it through the current Node/Electron runtime instead of executing the file
+ * directly, otherwise `spawn` fails with EACCES/ENOEXEC.
+ */
+function thisBundle(cli: string, platformName: NodeJS.Platform, env: NodeJS.ProcessEnv, home: string): ZcodeDiscovery {
+  const isNodeScript = /\.(?:c?js|mjs)$/i.test(cli);
+  if (!isNodeScript) return { command: cli, args: ["--prompt", "{prompt}"], versionArgs: ["--version"], env: zcodeEnv(cli, home, platformName, env) };
+  const node = env.ZCODE_NODE_EXECUTABLE || process.execPath;
+  return {
+    command: node,
+    args: [cli, "--prompt", "{prompt}"],
+    versionArgs: [cli, "--version"],
+    env: zcodeEnv(cli, home, platformName, env),
+  };
 }
 
 /**
@@ -62,36 +83,111 @@ function thisBundle(cli: string): { command: string; args: string[]; env: Record
  * config and runtime resources. Without these it fails with
  * "无法定位 CLI ZCode Built-in Provider Config".
  */
-export function zcodeEnv(cli: string, home: string = homedir()): Record<string, string> {
-  const env: Record<string, string> = { ZCODE_RESOURCES: join(cli, "..", "..") };
-  const runtimeBuiltin = findZcodeRuntimeBuiltin(home);
-  // Point the CLI at a provider config file it can actually read. Prefer the
-  // runtime copy the desktop app has already materialized, otherwise the one
-  // bundled in the app resources path alongside the entrypoint.
-  const bundled = join(cli, "..", "provider", "zcode-builtin.json");
-  const fallback = join(cli, "..", "..", "..", "..", "..", "config", "provider", "zcode-builtin.json");
-  const chosen = runtimeBuiltin ?? (existsSync(bundled) ? bundled : existsSync(fallback) ? fallback : undefined);
-  if (chosen) env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = chosen;
-  return env;
+export function zcodeEnv(
+  cli: string,
+  home: string = homedir(),
+  platformName: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const resources = resourceRoot(cli);
+  const out: Record<string, string> = { ZCODE_RESOURCES: resources };
+  const builtin = findZcodeRuntimeBuiltin(home, platformName, env?.ZCODE_APP_VERSION)
+    ?? bundledProviderConfig(cli)
+    ?? legacyProviderConfig(resources);
+  if (builtin) out.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtin;
+  return out;
 }
 
-function findZcodeRuntimeBuiltin(home: string): string | undefined {
+/** Root directory that holds `glm/zcode.cjs` and the desktop resources. */
+function resourceRoot(cli: string): string {
+  return join(cli, "..", "..");
+}
+
+function bundledProviderConfig(cli: string): string | undefined {
+  const candidates = [
+    join(cli, "..", "provider", "zcode-builtin.json"),
+    join(cli, "..", "..", "config", "provider", "zcode-builtin.json"),
+    join(cli, "..", "..", "..", "config", "provider", "zcode-builtin.json"),
+    join(cli, "..", "..", "..", "..", "..", "config", "provider", "zcode-builtin.json"),
+  ];
+  return candidates.find(candidate => existsSync(candidate));
+}
+
+function legacyProviderConfig(resources: string): string | undefined {
+  const candidate = join(resources, "config", "provider", "zcode-builtin.json");
+  return existsSync(candidate) ? candidate : undefined;
+}
+
+/**
+ * The ZCode desktop app materializes the built-in provider config into
+ * `~/.zcode/v2/runtime/provider/<platform>/<version>/endpoint-<id>/zcode-builtin.json`.
+ * Pick the newest version (by app version, then file mtime) the CLI can read.
+ */
+export function findZcodeRuntimeBuiltin(
+  home: string = homedir(),
+  platformName: NodeJS.Platform = process.platform,
+  appVersion?: string,
+): string | undefined {
   const root = join(home, ".zcode", "v2", "runtime", "provider");
-  const walk = (dir: string): string | undefined => {
-    let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return undefined; }
-    for (const entry of entries) {
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        const found = walk(full);
-        if (found) return found;
-      } else if (entry.isFile() && entry.name === "zcode-builtin.json") {
-        return full;
+  // The desktop app names platform folders like "darwin-aarch64", "win32-x64",
+  // "linux-x64": collect every matching folder for this OS (or all as a fallback).
+  const platformPrefix = platformName === "win32" ? "win" : platformName === "darwin" ? "darwin" : "linux";
+  let platformDirs: string[] = [];
+  try {
+    platformDirs = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && entry.name.startsWith(platformPrefix))
+      .map(entry => join(root, entry.name));
+  } catch { /* no runtime provider dir */ }
+  const versions: Array<{ dir: string; version: string }> = [];
+  const collect = (dir: string, prefix = "") => {
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (prefix) versions.push({ dir: join(dir, entry.name), version: entry.name });
+        else collect(join(dir, entry.name), `${entry.name}/`);
       }
-    }
-    return undefined;
+    } catch { /* ignore */ }
   };
-  return walk(root);
+  for (const dir of platformDirs) collect(dir);
+  const matching = appVersion ? versions.filter(item => item.version === appVersion) : [];
+  const pool = matching.length ? matching : versions;
+  pool.sort((a, b) => compareAppVersions(b.version, a.version) || newestMtimeOfFile(b.dir) - newestMtimeOfFile(a.dir));
+  for (const item of pool) {
+    const file = newestBuiltinFile(item.dir);
+    if (file) return file;
+  }
+  // Last resort: any builtin file under the runtime provider directory.
+  return newestBuiltinFile(root, 0, 4);
+}
+
+function newestBuiltinFile(dir: string, depth = 0, maxDepth = 4): string | undefined {
+  let companions: string[] = [];
+  let dirs: string[] = [];
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name === "zcode-builtin.json") companions.push(join(dir, entry.name));
+      else if (entry.isDirectory() && depth < maxDepth) dirs.push(join(dir, entry.name));
+    }
+  } catch { return undefined; }
+  const nested = dirs.map(sub => newestBuiltinFile(sub, depth + 1, maxDepth)).filter((value): value is string => Boolean(value));
+  const all = [...companions, ...nested];
+  return all.sort((a, b) => newestMtimeOfFile(b) - newestMtimeOfFile(a))[0];
+}
+
+function newestMtimeOfFile(path: string): number {
+  try { return statSync(path).mtimeMs; } catch { return 0; }
+}
+
+export function compareAppVersions(a: string, b: string): number {
+  const va = a.split("/").pop() ?? a;
+  const vb = b.split("/").pop() ?? b;
+  const pa = va.split(/[.\-]/).map(part => Number.parseInt(part, 10) || 0);
+  const pb = vb.split(/[.\-]/).map(part => Number.parseInt(part, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff) return diff;
+  }
+  return 0;
 }
 
 export async function zcodeVersion(command: string): Promise<string | undefined> {

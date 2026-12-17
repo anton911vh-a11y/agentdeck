@@ -46,6 +46,7 @@ private enum class DeckAppSource(val id: String, val title: String, val icon: In
     Codex("codex", "Codex", R.drawable.ic_codex, Color(0xFFC9CBD6)),
     Claude("claude", "Claude Code", R.drawable.ic_claude, Color(0xFFE5A473)),
     OpenCode("opencode", "OpenCode", R.drawable.ic_opencode, Color(0xFF7AC6E8)),
+    ZCode("zcode", "ZCode", R.drawable.ic_zcode, Color(0xFF8FD0A8)),
     MultiTool("multitool", "MultiTool", R.drawable.ic_multitool, Color(0xFFE3C46B)),
 }
 
@@ -89,6 +90,7 @@ internal data class ChatHistory(
 @Composable
 internal fun DeckDrawer(
     user: User, vm: ChatsViewModel, openChats: () -> Unit, openHosts: () -> Unit, openSettings: () -> Unit,
+    openRooms: () -> Unit,
     content: @Composable (openDrawer: () -> Unit, history: ChatHistory, state: ChatsState) -> Unit,
 ) {
     val state = vm.state.observe()
@@ -155,7 +157,8 @@ internal fun DeckDrawer(
                     item { DrawerHeading("Приложения") }
                     DeckAppSource.entries.forEach { app ->
                         val matchesApp = hostAgents.filter { it.agent.id == app.id }
-                        if (matchesApp.isNotEmpty() || app != DeckAppSource.Claude) {
+                        // Показываем только харнесы, установленные на компьютере(ах) пользователя.
+                        if (matchesApp.isNotEmpty()) {
                             item(key = "app:${app.id}") {
                                 AppSwitchRow(app.title, app.tint, matchesApp, state.selected, icon = {
                                     Icon(painterResource(app.icon), null, Modifier.size(19.dp), tint = app.tint)
@@ -221,6 +224,12 @@ internal fun DeckDrawer(
                             Icon(painterResource(R.drawable.ic_computer), null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Компьютеры", maxLines = 1)
+                        }
+                        TextButton(onClick = { closeThen(openRooms) }, modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.List, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Комнаты", maxLines = 1)
                         }
                         TextButton(onClick = { closeThen(openSettings) }, modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 4.dp)) {

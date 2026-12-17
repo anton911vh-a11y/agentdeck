@@ -580,22 +580,20 @@ export function quoteMessage(index: number): void {
 }
 
 export function toggleTurn(groupIdx: number): void {
-  // groupIdx is the index of the first item of the turn in S.items.
+  // groupIdx is the index of the first activity step (thinking/tool) of the
+  // collapsible "Шаги агента" card in S.items.
   if (groupIdx < 0 || groupIdx >= S.items.length) return;
+  const isStep = (role: string) => role === "thinking" || role === "tool";
   const target = S.items[groupIdx];
-  const role = target.role;
-  if (role !== "assistant" && role !== "thinking" && role !== "tool") return;
-  // Find the turn's first item (walk back while consecutive agent items).
+  if (!isStep(target.role)) return;
+  // Walk back to the first step of this activity group.
   let start = groupIdx;
-  while (start > 0) {
-    const prev = S.items[start - 1].role;
-    if (prev !== "assistant" && prev !== "thinking" && prev !== "tool") break;
-    start--;
-  }
-  const collapsed = !target._collapsed;
+  while (start > 0 && isStep(S.items[start - 1].role)) start--;
+  // Activity groups are collapsed by default; only an explicit _collapsed=false is open.
+  const isOpen = target._collapsed === false;
+  const collapsed = isOpen;
   for (let k = start; k < S.items.length; k++) {
-    const r = S.items[k].role;
-    if (r !== "assistant" && r !== "thinking" && r !== "tool") break;
+    if (!isStep(S.items[k].role)) break;
     S.items[k]._collapsed = collapsed;
   }
   hooks.render();

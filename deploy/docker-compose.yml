@@ -11,8 +11,8 @@ services:
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-first-user}
       TRUST_PROXY: "true"
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
-      APP_VERSION: 0.0.23
-      APP_VERSION_CODE: 23
+      APP_VERSION: 0.0.24
+      APP_VERSION_CODE: 24
     volumes:
       - relay_data:/data
     healthcheck:

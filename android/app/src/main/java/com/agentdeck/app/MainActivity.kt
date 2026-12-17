@@ -189,6 +189,7 @@ private fun SignedInDeck(
         vm = chats,
         openChats = { nav.openTab("chats") },
         openHosts = { nav.openTab("hosts") },
+        openRooms = { nav.openTab("rooms") },
         openSettings = { nav.openTab("settings") },
     ) { openDrawer, history, state ->
         // The inner controller follows the activity while the outer entry owns the shared models.
@@ -216,6 +217,7 @@ private fun DeckRoutes(
             HostsScreen(directory, session.origin, open = { nav.navigate("host/${Uri.encode(it)}") }, openDrawer = currentDrawer)
         }
         composable("settings") { SettingsScreen(container, account, session, currentDrawer) }
+        composable("rooms") { RoomsScreen(model { RoomsViewModel(container.relay) }, session.user.id) { currentDrawer() } }
         composable("host/{host}") { entry ->
             val host = entry.arguments?.getString("host").orEmpty()
             AgentsScreen(model { AgentsViewModel(container.relay, host) }, { nav.popBackStack() }) { destination, agent ->

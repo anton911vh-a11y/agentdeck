@@ -90,6 +90,10 @@ export interface CreateRoomModalState {
   name: string;
   projectPath: string;
   hostIds: string[];
+  hostId: string;
+  browse: WorkspaceBrowseResult | null;
+  browsing: boolean;
+  browseError: string;
   busy: boolean;
   error: string;
 }

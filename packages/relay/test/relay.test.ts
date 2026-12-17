@@ -526,12 +526,12 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.23" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.24" });
 
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.23", versionCode: 23, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.24", versionCode: 24, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
@@ -677,6 +677,33 @@ describe("relay API and tunnel", () => {
     expect(finish.status).toBe(200);
     expect(seen.find(frame => frame.type === "cmd" && frame.cmd === "rooms.tasks.finish"))
       .toMatchObject({ payload: expect.objectContaining({ roomId, taskId: "rtask-000001", outcome: "done" }) });
+  });
+
+  it("creates a room from hostIds (desktop client payload) and validates name/path", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const ownerHost = await env.pair(owner.accessToken);
+    const other = await env.register({ email: "other2@example.com", password: "example password", displayName: "Other 2" });
+    const otherHost = await env.pair(other.accessToken);
+
+    const missingName = await env.api("/v1/rooms", "POST", { projectPath: "/work", hostIds: [ownerHost.hostId] }, owner.accessToken);
+    expect(missingName.status).toBe(400);
+    const missingPath = await env.api("/v1/rooms", "POST", { name: "No path", hostIds: [ownerHost.hostId] }, owner.accessToken);
+    expect(missingPath.status).toBe(400);
+
+    const created = await env.api("/v1/rooms", "POST", { name: "Desktop room", projectPath: "/work/project", hostIds: [ownerHost.hostId] }, owner.accessToken);
+    expect(created.status).toBe(201);
+    const room = (await body<{ room: { id: string; hostId: string; name: string; projectPath: string } }>(created)).room;
+    expect(room.hostId).toBe(ownerHost.hostId);
+    expect(room.name).toBe("Desktop room");
+    expect(room.projectPath).toBe("/work/project");
+
+    // hostIds cannot point at a computer owned by somebody else.
+    const foreign = await env.api("/v1/rooms", "POST", { name: "Foreign", projectPath: "/work", hostIds: [otherHost.hostId] }, owner.accessToken);
+    expect(foreign.status).toBe(400);
+
+    const listed = await env.api("/v1/rooms", "GET", undefined, owner.accessToken);
+    expect((await body<{ rooms: Array<{ id: string }> }>(listed)).rooms.map(row => row.id)).toContain(room.id);
   });
 
   it("removes a deleted user's rooms and their memberships/invitations in other rooms", async () => {

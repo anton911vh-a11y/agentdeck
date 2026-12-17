@@ -8,6 +8,9 @@ const makeRoom = (id: string) => ({
 
 const api = {
   listRooms: vi.fn(async () => []),
+  browseWorkspaces: vi.fn(async (_hostId: string, path?: string) => ({
+    path: path || "/work", parent: "/", entries: [{ name: "repo", path: "/work/repo", isDir: true }], roots: ["/work"],
+  })),
   getRoom: vi.fn(async (id: string) => makeRoom(id)),
   getRoomTeam: vi.fn(async () => ({ mode: "manual" as const })),
   roomCommand: vi.fn(async (_roomId: string, _cmd: string, _payload?: Record<string, unknown>): Promise<unknown> => ({})),
@@ -52,7 +55,10 @@ beforeEach(() => {
 });
 
 test("create room modal uses close-modal and survives being closed while saving", async () => {
-  S.createRoomModal = { name: "", projectPath: "", hostIds: [], busy: false, error: "" };
+  S.createRoomModal = {
+    name: "", projectPath: "", hostIds: [], hostId: "", browse: null, browsing: false, browseError: "",
+    busy: false, error: "",
+  };
   const html = rooms.createRoomModalHtml();
   expect(html).toContain('data-action="close-modal"');
   expect(html).not.toContain('data-action="modal-close"');
@@ -121,4 +127,27 @@ test("refreshRoomSpace ignores stale responses after the user switched rooms", a
   expect(oldDetail.knowledge).toEqual([]);
   expect(newDetail.tasks).toEqual([]);
   expect(newDetail.knowledge).toEqual([]);
+});
+
+test("create room modal browses folders and picks one into the path field", async () => {
+  S.hosts = [
+    { id: "h1", name: "Mac", online: true, platform: "darwin", agents: [] },
+    { id: "h2", name: "PC", online: false, platform: "win32", agents: [] },
+  ] as unknown as typeof S.hosts;
+  rooms.openCreateRoomModal();
+  expect(S.createRoomModal?.hostId).toBe("h1");
+  expect(S.createRoomModal?.hostIds).toEqual(["h1"]);
+  for (let i = 0; i < 10 && S.createRoomModal?.browsing; i++) await Promise.resolve();
+  expect(api.browseWorkspaces).toHaveBeenCalledWith("h1", undefined);
+  expect(rooms.createRoomModalHtml()).toContain("repo");
+
+  rooms.setCreateRoomPath("/work/repo");
+  expect(S.createRoomModal?.projectPath).toBe("/work/repo");
+  rooms.createRoomBrowse("/work/repo");
+  expect(api.browseWorkspaces).toHaveBeenCalledWith("h1", "/work/repo");
+
+  rooms.selectCreateRoomHost("h2");
+  expect(S.createRoomModal?.hostId).toBe("h2");
+  expect(S.createRoomModal?.hostIds).toEqual(["h2"]);
+  expect(rooms.createRoomModalHtml()).not.toContain('value="h2" selected');
 });

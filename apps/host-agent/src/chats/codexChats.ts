@@ -5,6 +5,7 @@ import type {
   AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage,
   ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
 } from "@agentdeck/protocol";
+import { homedir } from "node:os";
 import { basename, extname, join, sep } from "node:path";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { stageAttachments, uploadsDir } from "./attachments.ts";
@@ -780,40 +781,59 @@ export class CodexChats implements CustomChatBackend {
     return newestFirst(chats);
   }
 
-  /** Reads chats straight from the Codex Desktop catalog (`~/.codex/session_index.jsonl`). */
+  /** Codex data directory (`$CODEX_HOME` or `~/.codex`). */
+  private codexHome(): string {
+    const configured = process.env.CODEX_HOME?.trim();
+    return configured ? configured : join(homedir(), ".codex");
+  }
+
+  /**
+   * Reads chats straight from the local Codex store: `session_index.jsonl` plus
+   * every rollout under `sessions/` (Codex CLI/app-server sessions are not always
+   * added to the index, and the app-server thread list can come back empty).
+   */
   private localCatalog(): ChatSummary[] {
     const out: ChatSummary[] = [];
+    const home = this.codexHome();
+    const byId = new Map<string, string>();
     try {
-      const indexPath = join(this.deckHome, "session_index.jsonl");
-      const lines = readFileSync(indexPath, "utf8").split("\n").filter(Boolean);
-      const byId = new Map<string, string>();
-      for (const line of lines) {
+      const indexPath = join(home, "session_index.jsonl");
+      for (const line of readFileSync(indexPath, "utf8").split("\n").filter(Boolean)) {
         try {
           const rec = asRecord(JSON.parse(line));
           const id = asText(rec.id);
           if (id) byId.set(id, asText(rec.thread_name) ?? "");
         } catch { /* skip malformed */ }
       }
-      const sessionMeta = this.localSessionMeta();
-      for (const [id, title] of byId) {
-        if (title.endsWith(" · телефон")) continue;
-        const meta = sessionMeta.get(id);
-        const cwd = meta?.cwd;
-        if (!cwd) continue;
-        if (out.some(c => c.id === id)) continue;
-        out.push({
-          id, cwd, title: title || meta?.title || "Чат Codex",
-          updatedAt: meta?.updatedAt, model: meta?.model, source: "codex", agentId: "codex",
-          project: basename(cwd), projectPath: cwd, main: true,
-        });
-      }
-    } catch { /* no local catalog */ }
+    } catch { /* no index file */ }
+    const sessionMeta = this.localSessionMeta();
+    for (const [id, title] of byId) {
+      if (title.endsWith(" · телефон")) continue;
+      const meta = sessionMeta.get(id);
+      const cwd = meta?.cwd;
+      if (!cwd) continue;
+      out.push({
+        id, cwd, title: title || meta?.title || "Чат Codex",
+        updatedAt: meta?.updatedAt, model: meta?.model, source: "codex", agentId: "codex",
+        project: basename(cwd), projectPath: cwd, main: true,
+      });
+    }
+    // Rollout sessions that never made it into session_index.jsonl.
+    for (const [id, meta] of sessionMeta) {
+      if (!meta.cwd || byId.has(id)) continue;
+      if ((meta.title ?? "").endsWith(" · телефон")) continue;
+      out.push({
+        id, cwd: meta.cwd, title: meta.title || "Чат Codex",
+        updatedAt: meta.updatedAt, model: meta.model, source: "codex", agentId: "codex",
+        project: basename(meta.cwd), projectPath: meta.cwd, main: true,
+      });
+    }
     return out;
   }
 
   private localSessionMeta(): Map<string, { cwd?: string; title?: string; updatedAt?: string; model?: string }> {
     const map = new Map<string, { cwd?: string; title?: string; updatedAt?: string; model?: string }>();
-    const base = join(this.deckHome, "sessions");
+    const base = join(this.codexHome(), "sessions");
     const walk = (dir: string): void => {
       let entries: import("node:fs").Dirent[];
       try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -831,6 +851,7 @@ export class CodexChats implements CustomChatBackend {
     try {
       const data = readFileSync(file, "utf8").split("\n").filter(Boolean);
       let id: string | undefined;
+      let subagent = false;
       const meta: { cwd?: string; title?: string; updatedAt?: string; model?: string } = {};
       let lastUser = "";
       for (const line of data) {
@@ -841,6 +862,7 @@ export class CodexChats implements CustomChatBackend {
             id = asText(p.session_id) ?? asText(p.id);
             meta.cwd = asText(p.cwd);
             meta.model = asText(p.model);
+            if (asText(p.thread_source) === "subagent" || asText(p.parent_thread_id)) subagent = true;
             const ts = asText(p.timestamp);
             if (ts) meta.updatedAt = ts.endsWith("Z") ? ts : ts + "Z";
           } else if (rec.type === "user" || rec.type === "user_message") {
@@ -849,7 +871,7 @@ export class CodexChats implements CustomChatBackend {
           }
         } catch { /* skip */ }
       }
-      if (id && meta.cwd) {
+      if (id && meta.cwd && !subagent) {
         if (!meta.title) meta.title = lastUser ? lastUser.slice(0, 120) : id.slice(0, 12);
         map.set(id, meta);
       }

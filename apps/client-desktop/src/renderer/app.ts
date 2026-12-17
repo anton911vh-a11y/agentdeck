@@ -282,8 +282,17 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       closeModal();
       break;
 
+    case "rooms-refresh":
+      await Rooms.loadRooms(true);
+      break;
     case "room-create-open":
       Rooms.openCreateRoomModal();
+      break;
+    case "room-create-browse":
+      Rooms.createRoomBrowse(dataset.path || "");
+      break;
+    case "room-create-pick":
+      Rooms.setCreateRoomPath(dataset.path || "");
       break;
     case "room-create-save":
       await Rooms.saveRoomModal();
@@ -444,6 +453,7 @@ function bindEvents(): void {
     else if (change === "chat-agent") Chat.selectChatAgent(value);
     else if (change === "task-host") Tasks.selectTaskHost(value);
     else if (change === "task-agent") Tasks.selectTaskAgent(value);
+    else if (change === "room-host") Rooms.selectCreateRoomHost(value);
     else if (change === "model-select") {
       const configId = target.dataset.configId || "";
       void Chat.changeModel(configId, value).catch(error => showToast(friendlyError(error), true));
@@ -462,6 +472,8 @@ function bindEvents(): void {
       case "task-prompt": S.taskPrompt = value; Tasks.updateTaskEstimate(); break;
       case "task-cwd": S.taskCwd = value; break;
       case "ws-manual": if (S.workspacesModal) S.workspacesModal.manual = value; break;
+      case "room-name": Rooms.setCreateRoomName(value); break;
+      case "room-project": Rooms.setCreateRoomPath(value); break;
       case "rename-input": if (S.renameModal) S.renameModal.name = value; break;
       case "newchat-cwd": if (S.newChatModal) S.newChatModal.cwd = value; break;
       case "agent-name": if (S.addAgentModal) S.addAgentModal.name = value; break;
@@ -486,7 +498,8 @@ function bindEvents(): void {
   document.addEventListener("keydown", event => {
     const target = event.target as HTMLElement;
     if (event.key === "Escape") {
-      if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal) {
+      if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
+        || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal) {
         closeModal();
       }
       return;

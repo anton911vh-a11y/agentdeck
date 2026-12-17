@@ -41,15 +41,23 @@ export class Rooms {
 
   create(userId: string, body: Record<string, unknown>, displayName: string, email: string): Room {
     const name = field(body, "name", 256).trim();
-    const projectPath = field(body, "projectPath", 2048);
-    const hostIdInput = body.hostId;
-    let hostId = typeof hostIdInput === "string" && hostIdInput ? hostIdInput : "";
+    if (!name) throw badRequest("Укажите название комнаты");
+    const projectPath = field(body, "projectPath", 2048).trim();
+    if (!projectPath) throw badRequest("Укажите путь к папке проекта");
+    const hostIdsInput = body.hostIds;
+    const hostIds = Array.isArray(hostIdsInput)
+      ? hostIdsInput.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+      : [];
+    const hostIdInput = typeof body.hostId === "string" && body.hostId.trim()
+      ? body.hostId.trim()
+      : hostIds[0] ?? "";
+    const ownedHosts = this.store.snapshot.hosts.filter(row => row.ownerId === userId);
+    let hostId = hostIdInput;
     if (!hostId) {
-      const host = this.store.snapshot.hosts.find(row => row.ownerId === userId);
-      if (!host) throw new ApiError(400, "bad-request", "Укажите hostId или привяжите компьютер");
-      hostId = host.id;
+      if (!ownedHosts.length) throw new ApiError(400, "bad-request", "Укажите hostId или привяжите компьютер");
+      hostId = ownedHosts[0].id;
     }
-    if (!this.store.snapshot.hosts.some(row => row.id === hostId && row.ownerId === userId)) {
+    if (!ownedHosts.some(row => row.id === hostId)) {
       throw new ApiError(400, "bad-request", "Некорректный hostId");
     }
     const member: RoomMember = { userId, displayName, email, role: "owner", joinedAt: nowIso() };

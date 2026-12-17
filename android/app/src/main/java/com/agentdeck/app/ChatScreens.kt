@@ -755,6 +755,7 @@ internal fun TasksScreen(vm: TasksViewModel, agent: Agent?, back: () -> Unit) {
                 }
             } else Spacer(Modifier.weight(1f))
             Field(prompt, { prompt = it }, "Задание агенту", multiline = true)
+            SecondaryText(TokenEstimate.summary(prompt, agent?.id.orEmpty()))
             if (workspaces.isNotEmpty()) {
                 val choices = listOf(Choice("", "По умолчанию")) + workspaces.map { Choice(it, it) }
                 Picker(choices, cwd.orEmpty(), "Каталог", !action.busy) { cwd = it.id.ifBlank { null } }

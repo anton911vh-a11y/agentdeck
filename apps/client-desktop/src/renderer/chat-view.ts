@@ -1,13 +1,10 @@
 import { agentKindLabel } from "../utils.ts";
 import { attachmentPreview } from "./chat.ts";
 import { chatAgentsOf, currentHost, esc, fmtDateTime, fmtTime, renderMarkdown, S, type ConfigOption } from "./state.ts";
-import { estimateTokens } from "./tokens.ts";
+import { renderChatTokenEstimate } from "./tokens.ts";
 
 function chatTokenEstimateHtml(): string {
-  const prompt = S.promptText;
-  if (!prompt.trim()) return "Введите сообщение, чтобы увидеть примерный расход токенов";
-  const tokens = estimateTokens(prompt).toLocaleString("ru-RU");
-  return `Расход на это сообщение: ~${tokens} ток. (грубая оценка)`;
+  return renderChatTokenEstimate(S.promptText, S.quota);
 }
 
 /** Live-update the token estimate under the composer. */
@@ -73,36 +70,38 @@ function messageHtml(index: number): string {
 }
 
 function isAgentTurnItem(item: import("./state.ts").ChatItem): boolean {
-  return item.role === "assistant" || item.role === "thinking" || item.role === "tool";
+  // Like Android: only reasoning steps and tool calls fold into the collapsible
+  // activity card; assistant text stays visible as a normal message.
+  return item.role === "thinking" || item.role === "tool";
 }
 
-function groupCount(items: import("./state.ts").ChatItem[]): number {
-  let count = 0;
-  for (const item of items) {
-    if (item.role === "tool") count++;
-    else if (item.role === "assistant" && item.text) count++;
-    else if (item.role === "thinking") count++;
-  }
-  return count;
+function pluralRu(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${count} ${one}`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} ${few}`;
+  return `${count} ${many}`;
 }
 
 function turnLabel(items: import("./state.ts").ChatItem[]): string {
-  const hasTools = items.some(item => item.role === "tool");
-  const hasText = items.some(item => item.role === "assistant" && item.text);
-  const hasThinking = items.some(item => item.role === "thinking");
-  if (hasTools && (hasText || hasThinking)) return "Ход агента (действия + ответ)";
-  if (hasTools) return "Действия агента";
-  return "Ход агента";
+  const tools = items.filter(item => item.role === "tool");
+  const thinking = items.filter(item => item.role === "thinking");
+  const failed = tools.filter(item => item.status === "failed").length;
+  const running = tools.some(item => item.status === "pending" || item.status === "in_progress" || item.status === "running");
+  const parts: string[] = [];
+  if (thinking.length) parts.push(pluralRu(thinking.length, "рассуждение", "рассуждения", "рассуждений"));
+  if (tools.length) parts.push(pluralRu(tools.length, "команда", "команды", "команд"));
+  if (failed) parts.push(pluralRu(failed, "ошибка", "ошибки", "ошибок"));
+  const title = running ? (tools[tools.length - 1]?.title || "Выполняет шаги…") : "Шаги агента";
+  return parts.length ? `${title} · ${parts.join(" · ")}` : title;
 }
 
-function turnHeaderHtml(groupIdx: number, label: string, count: number, open: boolean): string {
+function turnHeaderHtml(groupIdx: number, label: string, open: boolean): string {
   return `
-    <div class="turn-head" data-action="toggle-turn" data-group="${groupIdx}" role="button" tabindex="0">
+    <div class="turn-head" data-action="toggle-turn" data-group="${groupIdx}" role="button" tabindex="0" aria-expanded="${open}">
       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(${open ? 180 : 0}deg);transition:transform .15s"><path d="M6 9l6 6 6-6"/></svg>
       <span class="turn-label">${esc(label)}</span>
-      ${count ? `<span class="turn-count muted">${count}</span>` : ""}
-    </div>
-    <div class="turn-body ${open ? "" : "hidden"}">`;
+    </div>`;
 }
 
 export function groupsHtml(items: import("./state.ts").ChatItem[], startIndex: number): string {
@@ -115,14 +114,15 @@ export function groupsHtml(items: import("./state.ts").ChatItem[], startIndex: n
       i++;
       continue;
     }
-    // Find the end of the agent turn (consecutive thinking/tool/assistant items).
+    // Consecutive reasoning/tool steps form one collapsible activity card.
     let j = i;
     while (j < items.length && isAgentTurnItem(items[j])) j++;
     const group = items.slice(i, j);
-    const collapsed = Boolean((group[0] as { _collapsed?: boolean })._collapsed);
-    out.push(turnHeaderHtml(startIndex + i, turnLabel(group), groupCount(group), !collapsed));
+    // Collapsed by default (like Android); expanded only when the user opened it.
+    const open = (group[0] as { _collapsed?: boolean })._collapsed === false;
+    out.push(`<div class="turn">${turnHeaderHtml(startIndex + i, turnLabel(group), open)}<div class="turn-body ${open ? "" : "hidden"}">`);
     for (let k = i; k < j; k++) out.push(messageHtml(startIndex + k));
-    out.push("</div>");
+    out.push("</div></div>");
     i = j;
   }
   return out.join("");

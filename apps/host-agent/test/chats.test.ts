@@ -20,6 +20,7 @@ let home: string;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "agentdeck-chats-test-"));
   vi.stubEnv("AGENTDECK_HOME", home);
+  vi.stubEnv("CODEX_HOME", join(home, "codex-home"));
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -677,4 +678,33 @@ it("only treats DeepSeek Harness desktop processes as lock-holder takeover targe
   expect(isDeepSeekHarnessProcess("vim /home/user/.dsh/sessions/work/s1/session.lock")).toBe(false);
   expect(isDeepSeekHarnessProcess("/usr/bin/less /tmp/session.lock")).toBe(false);
   expect(isDeepSeekHarnessProcess("code -r /tmp/session.lock")).toBe(false);
+});
+
+it("lists Codex chats from the local ~/.codex store, including unindexed rollouts", async () => {
+  const codexHome = join(home, "codex-home");
+  await mkdir(join(codexHome, "sessions", "2026", "12", "17"), { recursive: true });
+  await writeFile(join(codexHome, "session_index.jsonl"), [
+    JSON.stringify({ id: "indexed-1", thread_name: "Индексированный чат", updated_at: "2026-12-17T10:00:00Z" }),
+    JSON.stringify({ id: "indexed-2", thread_name: "Копия · телефон", updated_at: "2026-12-17T11:00:00Z" }),
+  ].join("\n") + "\n");
+  const rollout = (id: string, cwd: string, model = "gpt-6.2-sol") => JSON.stringify({
+    timestamp: "2026-12-17T12:00:00Z", type: "session_meta",
+    payload: { id, session_id: id, cwd, model, timestamp: "2026-12-17T12:00:00Z" },
+  }) + "\n" + JSON.stringify({ type: "user_message", message: { text: "Привет" } }) + "\n";
+  await writeFile(join(codexHome, "sessions", "2026", "12", "17", "rollout-indexed-1.jsonl"),
+    rollout("indexed-1", "/work/one"));
+  await writeFile(join(codexHome, "sessions", "2026", "12", "17", "rollout-unindexed.jsonl"),
+    rollout("unindexed-1", "/work/two"));
+  const codex = new CodexChats({ command: codexFixture, cwd: home }, vi.fn());
+  try {
+    await codex.initialize();
+    const list = await codex.list();
+    const byId = new Map(list.map(chat => [chat.id, chat]));
+    expect(byId.get("indexed-1")).toMatchObject({ title: "Индексированный чат", cwd: "/work/one" });
+    expect(byId.get("unindexed-1")).toMatchObject({ cwd: "/work/two", project: "two", source: "codex" });
+    // Phone-created copies stay hidden.
+    expect(byId.has("indexed-2")).toBe(false);
+  } finally {
+    await codex.stop();
+  }
 });

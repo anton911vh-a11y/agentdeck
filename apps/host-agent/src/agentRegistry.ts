@@ -50,8 +50,9 @@ export async function discoverAgents(): Promise<Agent[]> {
     const command = typeof discovered === "string" ? discovered : discovered?.command;
     if (!command) return undefined;
     const env = candidate.id === "dsh" ? dshEnvironment(command)
-      : candidate.id === "zcode" ? zcodeEnv(command) : undefined;
-    const versionArgs = candidate.id === "dsh" ? [...dshBaseArgs(command), "--version"] : ["--version"];
+      : candidate.id === "zcode" ? (discovered && typeof discovered !== "string" && discovered.env) || zcodeEnv(command) : undefined;
+    const versionArgs = candidate.id === "dsh" ? [...dshBaseArgs(command), "--version"]
+      : discovered && typeof discovered !== "string" && discovered.versionArgs ? discovered.versionArgs : ["--version"];
     const [version, remoteControl] = await Promise.all([
       candidate.id === "multitool" ? undefined : probe(command, versionArgs, env).then(versionFrom),
       candidate.id === "antigravity" ? supportsRemoteControl(command) : undefined,

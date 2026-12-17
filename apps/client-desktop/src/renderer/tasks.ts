@@ -341,7 +341,7 @@ export function renderTasksView(): string {
         <span>Задача</span>
         <textarea id="task-prompt" rows="4" placeholder="Что должен сделать агент?">${esc(S.taskPrompt)}</textarea>
       </label>
-      <div id="task-token-estimate">${renderTokenEstimate(S.taskPrompt, S.hosts)}</div>
+      <div id="task-token-estimate">${renderTokenEstimate(S.taskPrompt, S.hosts, S.quota)}</div>
       ${S.taskError ? `<div class="error-box">${esc(S.taskError)}</div>` : ""}
       <div class="row">
         <button class="btn primary" type="button" data-action="task-start" ${S.taskCreating || !agents.length ? "disabled" : ""}>
@@ -383,5 +383,5 @@ export function renderTasksView(): string {
 export function updateTaskEstimate(): void {
   const el = document.getElementById("task-token-estimate");
   if (!el) return;
-  el.innerHTML = renderTokenEstimate(S.taskPrompt, S.hosts);
+  el.innerHTML = renderTokenEstimate(S.taskPrompt, S.hosts, S.quota);
 }
