@@ -63,7 +63,8 @@ class WireTest {
 
         assertEquals("https://relay.example.com:8444", relayOrigin("https://relay.example.com:8444/"))
         assertEquals("http://localhost:8787", relayOrigin("http://localhost:8787"))
-        assertEquals("http://192.168.1.5:8787", relayOrigin("http://192.168.1.5:8787"))
+        assertEquals("http://host.local:8787", relayOrigin("http://host.local:8787"))
+        assertThrows(RelayError::class.java) { relayOrigin("http://192.168.1.5:8787") }
         assertThrows(RelayError::class.java) { relayOrigin("http://relay.example.com:8787") }
 
         assertEquals("203.0.113.10", validateDeployHost("203.0.113.10"))
@@ -84,6 +85,14 @@ class WireTest {
         assertNull(parseServerVersion(
             parseJson("""{"appVersion":"0.0.9","apkUrl":"http://evil.example/a.apk"}""")!!,
             "https://relay.example.com:8444",
+        ))
+        assertNull(parseServerVersion(
+            parseJson("""{"appVersion":"0.0.9","apkUrl":"https://evil.example/a.apk","apkSha256":"${"a".repeat(64)}"}""")!!,
+            "https://relay.example.com:8444",
+        ))
+        assertNull(parseServerVersion(
+            parseJson("""{"appVersion":"0.0.9","apkUrl":"/download/agentdeck.apk","apkSha256":"${"a".repeat(64)}"}""")!!,
+            "http://127.0.0.1:8787",
         ))
     }
 

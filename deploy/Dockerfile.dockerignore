@@ -9,3 +9,5 @@
 !packages/relay/package.json
 !packages/relay/src/
 !packages/relay/src/**
+!dist/
+!dist/**

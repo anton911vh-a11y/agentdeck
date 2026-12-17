@@ -16,6 +16,25 @@ export function normalizeOrigin(input: string): string {
   return url.origin;
 }
 
+export function isSameOriginNavigation(target: string, origin: string): boolean {
+  try {
+    return new URL(target).origin === new URL(origin).origin;
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedWebUiNavigation(target: string, origin: string, hostId: string): boolean {
+  try {
+    const url = new URL(target);
+    const base = new URL(origin);
+    const mount = `/ui/${encodeURIComponent(hostId)}`;
+    return url.origin === base.origin && (url.pathname === mount || url.pathname.startsWith(mount + "/"));
+  } catch {
+    return false;
+  }
+}
+
 export function mimeForPath(filename: string): string {
   const ext = filename.toLowerCase().split(".").pop() ?? "";
   switch (ext) {

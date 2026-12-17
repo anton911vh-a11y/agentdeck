@@ -19,6 +19,7 @@ test("parseDeepLink rejects malformed or unsupported links", () => {
   expect(parseDeepLink("https://relay.example.com/pair?code=1234")).toBeUndefined();
   expect(parseDeepLink("agentdeck://pair?code=1234")).toBeUndefined();
   expect(parseDeepLink("agentdeck://pair?relay=ftp://relay&code=1234")).toBeUndefined();
+  expect(parseDeepLink("agentdeck://pair?relay=http://relay.example.com&code=1234")).toBeUndefined();
   expect(parseDeepLink("agentdeck://other?relay=https://relay.example.com&code=1234")).toBeUndefined();
   expect(parseDeepLink("not a url")).toBeUndefined();
 });
@@ -33,6 +34,10 @@ test("findDeepLink extracts first protocol link from argv", () => {
 test("validateRelayUrl checks protocol and host", () => {
   expect(validateRelayUrl("https://relay.example.com:8444")).toBeUndefined();
   expect(validateRelayUrl("http://127.0.0.1:8787")).toBeUndefined();
+  expect(validateRelayUrl("http://host.local:8787")).toBeUndefined();
+  expect(validateRelayUrl("http://192.168.1.5:8787")).toMatch(/https/);
+  expect(validateRelayUrl("http://relay.example.com:8444")).toMatch(/https/);
+  expect(validateRelayUrl("https://user:pass@relay.example.com")).toMatch(/логин/);
   expect(validateRelayUrl("")).toMatch(/Укажите/);
   expect(validateRelayUrl("relay.example.com")).toMatch(/Некорректный/);
   expect(validateRelayUrl("ftp://relay.example.com")).toMatch(/https/);

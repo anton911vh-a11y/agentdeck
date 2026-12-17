@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -33,14 +33,19 @@ export interface RelayOptions {
   apkPath?: string;
   downloadDir?: string;
   allowPublicApk?: boolean;
+  /** Proxy peer IPs/CIDRs allowed to supply X-AgentDeck-Client-IP when TRUST_PROXY=true. */
+  trustedProxies?: string[];
   logger?: ((message: string) => void) | { info?(message: string): void; error?(message: string): void };
 }
 
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.17";
+const APP_VERSION = process.env.APP_VERSION || "0.0.18";
+const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 18;
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
+const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const UI_PATH = /^\/ui\/([\w-]+)(\/.*)?$/;
 const HOST_PATH = /^\/v1\/hosts\/([\w-]+)(?:\/(.*))?$/;
@@ -84,8 +89,50 @@ function publicOrigin(input: string) {
   return url;
 }
 
+function normalizedIp(raw: string): string {
+  let value = raw.trim().toLowerCase();
+  if (value.startsWith("[") && value.includes("]")) value = value.slice(1, value.indexOf("]"));
+  if (value.startsWith("::ffff:") && value.includes(".")) value = value.slice(7);
+  return value.split("%")[0];
+}
+
+function ipv4Parts(ip: string): number[] | undefined {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return undefined;
+  const nums = parts.map(part => /^\d{1,3}$/.test(part) ? Number(part) : NaN);
+  return nums.every(num => Number.isInteger(num) && num >= 0 && num <= 255) ? nums : undefined;
+}
+
+function matchesProxy(remote: string, rule: string): boolean {
+  const peer = normalizedIp(remote);
+  const normalizedRule = normalizedIp(rule);
+  if (!peer || !normalizedRule) return false;
+  if (!normalizedRule.includes("/")) return peer === normalizedRule;
+  const [network, bitsRaw] = normalizedRule.split("/");
+  const bits = Number(bitsRaw);
+  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const peerParts = ipv4Parts(peer);
+  const networkParts = ipv4Parts(network);
+  if (!peerParts || !networkParts) return false;
+  const toNumber = (parts: number[]) => ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+  if (bits === 0) return true;
+  const mask = (0xffffffff << (32 - bits)) >>> 0;
+  return (toNumber(peerParts) & mask) === (toNumber(networkParts) & mask);
+}
+
+function isTrustedProxy(remote: string | undefined, rules: string[]): boolean {
+  if (!remote) return false;
+  return rules.some(rule => matchesProxy(remote, rule));
+}
+
+function parseTrustedProxies(value: string | undefined): string[] {
+  const entries = (value ?? "").split(",").map(item => item.trim()).filter(Boolean);
+  return entries.length ? entries : DEFAULT_TRUSTED_PROXIES;
+}
+
 export async function createRelayServer(options: RelayOptions) {
   const bindHost = options.host ?? "127.0.0.1";
+  const trustedProxies = options.trustedProxies ?? parseTrustedProxies(process.env.TRUSTED_PROXIES);
   let origin = options.publicUrl ? publicOrigin(options.publicUrl) : undefined;
   const store = new Store(options.dataDir, options.secret);
   const tasks = new Tasks(store);
@@ -414,9 +461,14 @@ export async function createRelayServer(options: RelayOptions) {
       if (token) auth.authenticate(token, "access");
       else auth.authenticate(cookie(req, SESSION_COOKIE), "cookie");
     };
-    const serveDownload = async (filePath: string | undefined, contentType: string, attachmentName?: string) => {
+    const serveDownload = async (
+      filePath: string | undefined,
+      contentType: string,
+      attachmentName?: string,
+      requireAuth = false,
+    ) => {
       if (!filePath || !existsSync(filePath)) throw notFound();
-      requireDownloadAuth();
+      if (requireAuth) requireDownloadAuth();
       const info = await stat(filePath);
       res.statusCode = 200;
       res.setHeader("Cache-Control", "no-store");
@@ -432,7 +484,7 @@ export async function createRelayServer(options: RelayOptions) {
       stream.pipe(res);
     };
     if (pathname === "/download/agentdeck.apk" && (method === "GET" || method === "HEAD")) {
-      return serveDownload(options.apkPath, "application/vnd.android.package-archive", "agentdeck-debug.apk");
+      return serveDownload(options.apkPath, "application/vnd.android.package-archive", "agentdeck-debug.apk", true);
     }
     if (pathname === "/download/install-windows.ps1" && (method === "GET" || method === "HEAD")) {
       return serveDownload(downloadDir ? join(downloadDir, "install-windows.ps1") : undefined, "text/plain; charset=utf-8", "install-windows.ps1");
@@ -447,20 +499,23 @@ export async function createRelayServer(options: RelayOptions) {
       return serveDownload(downloadDir ? join(downloadDir, "agentdeck-host-linux.tar.gz") : undefined, "application/gzip", "agentdeck-host-linux.tar.gz");
     }
     if (pathname === "/download/version.json" && (method === "GET" || method === "HEAD")) {
-      requireDownloadAuth();
       const manifestPath = downloadDir ? join(downloadDir, "version.json") : undefined;
       let payloadText: string;
       if (manifestPath && existsSync(manifestPath)) {
         payloadText = await readFile(manifestPath, "utf8");
       } else {
         const apkStat = options.apkPath && existsSync(options.apkPath) ? await stat(options.apkPath).catch(() => undefined) : undefined;
+        const apkSha256 = apkStat && options.apkPath
+          ? createHash("sha256").update(await readFile(options.apkPath)).digest("hex")
+          : null;
         payloadText = JSON.stringify({
           appVersion: APP_VERSION,
-          versionCode: 17,
+          versionCode: APP_VERSION_CODE,
           tag: `v${APP_VERSION}`,
           githubRepo: GITHUB_REPO,
           apkUrl: `${origin!.origin}/download/agentdeck.apk`,
           apkSize: apkStat?.size ?? null,
+          apkSha256,
           windowsInstallerUrl: `${origin!.origin}/download/install-windows.ps1`,
           windowsBundleUrl: `${origin!.origin}/download/agentdeck-host-windows.zip`,
           linuxInstallerUrl: `${origin!.origin}/download/install-linux.sh`,
@@ -480,8 +535,10 @@ export async function createRelayServer(options: RelayOptions) {
       return;
     }
 
-    // Use the peer unless the reverse proxy explicitly supplies its overwritten client-IP header.
-    const rawFwd = process.env.TRUST_PROXY === "true" ? req.headers["x-agentdeck-client-ip"] : undefined;
+    // Use the peer unless a trusted reverse proxy explicitly supplies its overwritten client-IP header.
+    const rawFwd = process.env.TRUST_PROXY === "true" && isTrustedProxy(req.socket.remoteAddress, trustedProxies)
+      ? req.headers["x-agentdeck-client-ip"]
+      : undefined;
     const ip = (typeof rawFwd === "string" ? rawFwd.split(",")[0].trim() : "") || req.socket.remoteAddress || "";
     if (method === "POST") {
       if (pathname === "/v1/auth/register" || pathname === "/v1/auth/login") {
@@ -657,7 +714,7 @@ export async function createRelayServer(options: RelayOptions) {
                 store.update(data => {
                   const row = data.hosts.find(item => item.id === host.id);
                   if (row) row.lastSeen = nowIso();
-                });
+                }, { deferred: true });
               } catch {
                 log(`Host ${host.id} last-seen update failed`, true);
               }
@@ -718,6 +775,10 @@ export async function createRelayServer(options: RelayOptions) {
   const urlHost = bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost === "::" ? "[::1]" :
     bindHost.includes(":") ? "[" + bindHost + "]" : bindHost;
   const url = `http://${urlHost}:${port}`;
+  if (!origin && bindHost !== "127.0.0.1" && bindHost !== "::1" && bindHost !== "localhost") {
+    log("PUBLIC_URL is not set while binding to a non-loopback address; Secure cookies and origin checks will use " +
+      "the local URL. Set PUBLIC_URL to the external HTTPS origin.", true);
+  }
   origin ??= publicOrigin(url);
   auth = new Auth(store, origin.protocol === "https:", options.allowRegistration ?? true);
   const maintenance = setInterval(() => {
@@ -726,6 +787,18 @@ export async function createRelayServer(options: RelayOptions) {
     for (const key of uiRoutes.keys()) {
       const sessionId = key.slice(0, key.indexOf("/"));
       if (!store.snapshot.sessions.some(row => row.id === sessionId && !row.revoked && isLive(row.expiresAt))) uiRoutes.delete(key);
+    }
+    const snapshot = store.snapshot;
+    if (snapshot.sessions.some(row => row.revoked || !isLive(row.expiresAt)) ||
+        snapshot.pairingCodes.some(row => row.used || !isLive(row.expiresAt))) {
+      try {
+        store.update(storeData => {
+          storeData.sessions = storeData.sessions.filter(row => !row.revoked && isLive(row.expiresAt));
+          storeData.pairingCodes = storeData.pairingCodes.filter(row => !row.used && isLive(row.expiresAt));
+        });
+      } catch {
+        log("Expired session cleanup failed", true);
+      }
     }
     try { tasks.flush(); } catch { log("Task byte-count update failed", true); }
   }, 30_000);
@@ -746,6 +819,7 @@ export async function createRelayServer(options: RelayOptions) {
       await Promise.all([httpClosed, wsClosed]);
       await Promise.allSettled(requests);
       tasks.flush();
+      store.flush();
     })();
   }
 

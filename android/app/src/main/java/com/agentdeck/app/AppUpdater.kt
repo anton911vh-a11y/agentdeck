@@ -72,7 +72,8 @@ internal fun parseServerVersion(json: JsonObject, origin: String): UpdateRelease
     val version = sanitizeVersionTag(json.str("appVersion").orEmpty()) ?: return null
     val rawUrl = json.str("apkUrl")?.trim().orEmpty().ifBlank { "/download/agentdeck.apk" }
     val resolved = originUrl.resolve(rawUrl) ?: return null
-    if (resolved.scheme != "https" && httpOrigin(resolved) != httpOrigin(originUrl)) return null
+    // Update manifests and APK downloads must always use TLS and stay on the relay origin (pin/session stay valid).
+    if (resolved.scheme != "https" || httpOrigin(resolved) != httpOrigin(originUrl)) return null
     val sha = json.str("apkSha256")?.lowercase()?.takeIf { SHA256_HEX_REGEX.matches(it) }
     return UpdateRelease(
         version = version,

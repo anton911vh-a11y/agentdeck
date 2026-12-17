@@ -38,8 +38,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal const val DEFAULT_RELAY = ""
-internal const val APP_VERSION = "0.0.11"
-internal const val APP_VERSION_CODE = 11
+internal const val APP_VERSION = BuildConfig.VERSION_NAME
+internal const val APP_VERSION_CODE = BuildConfig.VERSION_CODE
 internal const val GITHUB_REPO = "anton911vh-a11y/agentdeck"
 private val Context.settingsStore by preferencesDataStore("agentdeck")
 private val sessionKey = stringPreferencesKey("credentials")
@@ -89,12 +89,10 @@ internal class AppContainer(val context: Context) {
 }
 
 internal fun isCleartextAllowedHost(host: String): Boolean {
+    // Keep in sync with res/xml/network_security_config.xml: plain HTTP is only allowed for
+    // loopback and .local hosts. LAN hosts should use HTTPS (or a .local hostname).
     val h = host.trim().lowercase().removePrefix("[").removeSuffix("]")
-    if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.endsWith(".local")) return true
-    val m = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$").matchEntire(h) ?: return false
-    val a = m.groupValues[1].toIntOrNull() ?: return false
-    val b = m.groupValues[2].toIntOrNull() ?: return false
-    return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
+    return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "local" || h.endsWith(".local")
 }
 
 internal fun httpOrigin(url: HttpUrl): String =

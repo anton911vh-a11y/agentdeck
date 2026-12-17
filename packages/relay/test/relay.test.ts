@@ -526,25 +526,26 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.17" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.18" });
 
-    const verRes = await env.api("/download/version.json", "GET", undefined, owner.accessToken);
+    // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
+    const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.17", versionCode: 17, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.18", versionCode: 18, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
-    const psRes = await env.api("/download/install-windows.ps1", "GET", undefined, owner.accessToken);
+    const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
     expect(await psRes.text()).toContain("AgentDeck");
 
-    const zipRes = await env.api("/download/agentdeck-host-windows.zip", "GET", undefined, owner.accessToken);
+    const zipRes = await env.api("/download/agentdeck-host-windows.zip");
     expect(zipRes.status).toBe(200);
     expect(await zipRes.text()).toBe("PK-WIN-ZIP");
 
-    const shRes = await env.api("/download/install-linux.sh", "GET", undefined, owner.accessToken);
+    const shRes = await env.api("/download/install-linux.sh");
     expect(shRes.status).toBe(200);
     expect(await shRes.text()).toContain("AgentDeck Linux");
 
-    const tgzRes = await env.api("/download/agentdeck-host-linux.tar.gz", "GET", undefined, owner.accessToken);
+    const tgzRes = await env.api("/download/agentdeck-host-linux.tar.gz");
     expect(tgzRes.status).toBe(200);
     expect(await tgzRes.text()).toBe("GZ-LINUX-TGZ");
   });
@@ -618,6 +619,23 @@ describe("relay API and tunnel", () => {
       expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(429);
       // Distinct forwarded client IP keeps its own rate-limit bucket
       expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.11" })).status).toBe(400);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("ignores the forwarded client-IP header unless the peer is a trusted proxy", async () => {
+    vi.stubEnv("TRUST_PROXY", "true");
+    try {
+      const env = await setup({ allowRegistration: "first-user", trustedProxies: ["10.0.0.1"] });
+      await env.register({ email: "first@example.com", password: "Password123!" });
+      // The register call already consumed one slot in the shared loopback auth bucket.
+      for (let i = 0; i < 9; i++) {
+        expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(400);
+      }
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(429);
+      // Spoofed forwarded IP cannot bypass the shared loopback bucket because the peer is not trusted.
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.11" })).status).toBe(429);
     } finally {
       vi.unstubAllEnvs();
     }

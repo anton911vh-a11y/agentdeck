@@ -172,6 +172,31 @@ describe("ACP bridge", () => {
     });
   });
 
+  it("routes permission requests only to the channel that owns the active prompt", async () => {
+    const instance = hub({ permissionTimeoutMs: 1_000 });
+    const owner = client("owner");
+    const other = client("other");
+    await Promise.all([instance.attach(owner.channel), instance.attach(other.channel)]);
+    const sessionId = await newSession(instance);
+    const pending = send(instance, "owner", { id: 55, method: "session/prompt", params: prompt(sessionId, "perm:approve") });
+    await vi.waitFor(() => expect(permission(owner.messages)).toBeDefined());
+    expect(permission(other.messages)).toBeUndefined();
+    const permId = permission(owner.messages)!.id as string;
+
+    await send(instance, "other", { id: 56, method: "x/permissions", params: { sessionId } });
+    const otherList = other.messages.find((m) => "id" in m && m.id === 56) as { result?: { permissions?: unknown[] } } | undefined;
+    expect(otherList?.result?.permissions).toEqual([]);
+    await send(instance, "other", { id: permId, result: { outcome: { outcome: "selected", optionId: "allow" } } });
+    expect(instance.hasActiveWork()).toBe(true);
+
+    const selected = { outcome: { outcome: "selected", optionId: "allow" } };
+    await send(instance, "owner", { id: permId, result: selected });
+    await pending;
+    await vi.waitFor(() =>
+      expect(owner.messages.find((m) => "id" in m && m.id === 55)).toMatchObject({ result: { permission: selected } }),
+    );
+  });
+
   it("queues a permission for a late attach and cancels an unanswered one", async () => {
     const transcriptDir = await mkdtemp(join(tmpdir(), "agentdeck-permission-"));
     dirs.push(transcriptDir);
@@ -491,8 +516,8 @@ describe("ACP bridge", () => {
     // project
     expect(evaluatePermissionPolicy("project", readInside, projectCwd)).toBe("allow_once");
     expect(evaluatePermissionPolicy("project", editInside, projectCwd)).toBe("allow_once");
-    expect(evaluatePermissionPolicy("project", deleteInside, projectCwd)).toBe("allow_once");
-    expect(evaluatePermissionPolicy("project", execInside, projectCwd)).toBe("allow_once");
+    expect(evaluatePermissionPolicy("project", deleteInside, projectCwd)).toBe("ask");
+    expect(evaluatePermissionPolicy("project", execInside, projectCwd)).toBe("ask");
     expect(evaluatePermissionPolicy("project", editOutside, projectCwd)).toBe("ask");
     expect(evaluatePermissionPolicy("project", execDanger, projectCwd)).toBe("ask");
     expect(evaluatePermissionPolicy("project", execOutsidePath, projectCwd)).toBe("ask");

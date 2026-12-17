@@ -1,9 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test, expect } from "vitest";
 import { ProfileStore, type StoreCrypto } from "../src/store.ts";
-import { base64ToText, formatBytes, hostOsLabel, isImageMime, mimeForPath, normalizeOrigin, tailText, taskStatusLabel } from "../src/utils.ts";
+import {
+  base64ToText, formatBytes, hostOsLabel, isAllowedWebUiNavigation, isImageMime, isSameOriginNavigation, mimeForPath, normalizeOrigin, tailText, taskStatusLabel,
+} from "../src/utils.ts";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -31,6 +33,18 @@ test("normalizeOrigin accepts URLs without a scheme and strips paths", () => {
   expect(() => normalizeOrigin("")).toThrow(/Укажите/);
   expect(() => normalizeOrigin("ftp://relay.example.com")).toThrow(/https/);
   expect(() => normalizeOrigin("https://user:pass@relay.example.com")).toThrow(/логин/);
+});
+
+test("isSameOriginNavigation only allows the configured relay origin", () => {
+  expect(isSameOriginNavigation("https://relay.example.com/ui/h/", "https://relay.example.com")).toBe(true);
+  expect(isSameOriginNavigation("https://relay.example.com:443/other", "https://relay.example.com")).toBe(true);
+  expect(isSameOriginNavigation("https://evil.example/phish", "https://relay.example.com")).toBe(false);
+  expect(isSameOriginNavigation("javascript:alert(1)", "https://relay.example.com")).toBe(false);
+  expect(isAllowedWebUiNavigation("https://relay.example.com/ui/h1/?x=1", "https://relay.example.com", "h1")).toBe(true);
+  expect(isAllowedWebUiNavigation("https://relay.example.com/ui/h1/page", "https://relay.example.com", "h1")).toBe(true);
+  expect(isAllowedWebUiNavigation("https://relay.example.com/ui/h2/", "https://relay.example.com", "h1")).toBe(false);
+  expect(isAllowedWebUiNavigation("https://relay.example.com/account", "https://relay.example.com", "h1")).toBe(false);
+  expect(isAllowedWebUiNavigation("https://evil.example/ui/h1/", "https://relay.example.com", "h1")).toBe(false);
 });
 
 test("mime and file helpers", () => {
@@ -94,4 +108,24 @@ test("ProfileStore treats undecryptable secrets as signed out", () => {
   });
   expect(broken.list()[0]?.authenticated).toBe(false);
   expect(broken.getSession("https://relay.example.com")).toBeUndefined();
+});
+
+test("ProfileStore keeps tokens in memory only when OS encryption is unavailable", () => {
+  const file = tempFile();
+  const insecure: StoreCrypto = {
+    seal: fakeCrypto.seal,
+    unseal: fakeCrypto.unseal,
+    isSecure: () => false,
+  };
+  const store = new ProfileStore(file, insecure);
+  store.saveSession("https://relay.example.com", "user@example.com", "User", undefined, {
+    accessToken: "secret-access", refreshToken: "secret-refresh",
+  });
+  expect(store.getSession("https://relay.example.com")?.tokens.accessToken).toBe("secret-access");
+  const disk = readFileSync(file, "utf8");
+  expect(disk).not.toContain("secret-access");
+  expect(disk).not.toContain("sealed");
+  const reopened = new ProfileStore(file, insecure);
+  expect(reopened.getSession("https://relay.example.com")).toBeUndefined();
+  expect(reopened.list()[0]?.authenticated).toBe(false);
 });

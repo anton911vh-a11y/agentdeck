@@ -164,7 +164,9 @@ export class Auth {
     if (!equal(session.refreshTokenHash, digest(token))) throw unauthorized();
     const update = this.tokens(session.id);
     this.store.update(data => {
-      Object.assign(data.sessions.find(row => row.id === session.id)!, {
+      const row = data.sessions.find(candidate => candidate.id === session.id);
+      if (!row) throw unauthorized();
+      Object.assign(row, {
         refreshTokenHash: digest(update.credentials.refreshToken), expiresAt: update.expiresAt, lastUsedAt: nowIso(),
       });
     });
@@ -172,7 +174,10 @@ export class Auth {
   }
 
   logout(id: string) {
-    this.store.update(data => { data.sessions.find(row => row.id === id)!.revoked = true; });
+    this.store.update(data => {
+      const row = data.sessions.find(candidate => candidate.id === id);
+      if (row) row.revoked = true;
+    });
   }
 
   clearCookie() { return this.cookie("", 0); }

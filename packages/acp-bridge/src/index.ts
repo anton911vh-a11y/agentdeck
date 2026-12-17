@@ -106,6 +106,8 @@ interface Permission {
   request: JsonRpcRequest;
   timer: NodeJS.Timeout;
   delivered: Set<AcpChannel>;
+  /** Channel that owns the prompt/session; undefined means broadcast fallback (host-initiated requests). */
+  owner?: AcpChannel;
 }
 
 function result(id: JsonRpcRequest["id"], value: unknown): JsonRpcResponse {
@@ -333,15 +335,16 @@ export function evaluatePermissionPolicy(
     if (outsideProject || isDangerous || isDelete || isExecute || isNetwork) return "ask";
     return isReadOnly || isEdit ? "allow_once" : "ask";
   }
-  // mode === "project"
-  if (outsideProject || isDangerous || isNetwork) return "ask";
-  return isReadOnly || isEdit || isDelete || isExecute ? "allow_once" : "ask";
+  // mode === "project": only read/edit inside the project are auto-approved.
+  // Deletes, commands and network access always ask because command/path heuristics are not a sandbox.
+  if (outsideProject || isDangerous || isNetwork || isDelete || isExecute) return "ask";
+  return isReadOnly || isEdit ? "allow_once" : "ask";
 }
 
 /**
  * One child ACP process per agent. Any number of remote clients attach;
  * JSON-RPC ids are remapped per channel, notifications are broadcast,
- * permission requests are routed to the first client that answers.
+ * permission requests are routed to the channel that owns the active session/prompt.
  */
 export class AcpHub {
   readonly spec: AcpAgentSpec;
@@ -363,6 +366,7 @@ export class AcpHub {
   private readonly autoApproveSessions = new Set<string>();
   private autoApproveAll = false;
   private readonly sessionCwds = new Map<string, string>();
+  private readonly sessionOwners = new Map<string, AcpChannel>();
   private readonly sessionPermissionModes = new Map<string, PermissionMode>();
   private defaultPermissionMode: PermissionMode = "ask_major";
 
@@ -493,7 +497,13 @@ export class AcpHub {
     if (!channel) return;
     this.channels.delete(channelId);
     this.attaching.delete(channelId);
-    for (const permission of this.permissions.values()) permission.delivered.delete(channel);
+    for (const [id, permission] of [...this.permissions.entries()]) {
+      if (permission.owner === channel) this.cancelPermission(id, permission);
+      else permission.delivered.delete(channel);
+    }
+    for (const [sessionId, owner] of [...this.sessionOwners.entries()]) {
+      if (owner === channel) this.sessionOwners.delete(sessionId);
+    }
     this.callback(() => channel.closed());
   }
 
@@ -514,7 +524,9 @@ export class AcpHub {
     if (!("method" in message)) {
       if (typeof message.id !== "string") return;
       const permission = this.permissions.get(message.id);
-      if (permission?.delivered.has(origin)) this.finishPermission(message.id, permission, message);
+      if (permission && permission.delivered.has(origin) && (!permission.owner || permission.owner === origin)) {
+        this.finishPermission(message.id, permission, message);
+      }
       return;
     }
 
@@ -703,6 +715,7 @@ export class AcpHub {
           const target = record(permission.request.params)?.sessionId;
           const targetStr = typeof target === "string" ? target : undefined;
           if (filterSession && targetStr !== filterSession) continue;
+          if (origin && permission.owner && permission.owner !== origin) continue;
           if (origin) permission.delivered.add(origin);
           permissions.push({
             id: permId,
@@ -742,6 +755,10 @@ export class AcpHub {
       }
     }
 
+    if (origin && typeof params?.sessionId === "string" && params.sessionId &&
+        (method === "session/prompt" || method === "session/resume" || method === "session/load")) {
+      this.sessionOwners.set(params.sessionId, origin);
+    }
     this.assertCurrent(connection);
     const prepared = await this.prepare(connection, message);
     this.assertCurrent(connection);
@@ -761,9 +778,11 @@ export class AcpHub {
         if (typeof sessionId === "string") {
           connection.sessions.add(sessionId);
           if (typeof params?.cwd === "string") this.sessionCwds.set(sessionId, params.cwd);
+          if (origin) this.sessionOwners.set(sessionId, origin);
         }
       } else if (method === "session/close" && typeof params?.sessionId === "string") {
         connection.sessions.delete(params.sessionId);
+        this.sessionOwners.delete(params.sessionId);
       } else if (method === "session/prompt" && typeof params?.sessionId === "string") {
         const stopReason = typeof record(response.result)?.stopReason === "string"
           ? String(record(response.result)?.stopReason)
@@ -857,9 +876,11 @@ export class AcpHub {
     }
 
     const timer = setTimeout(() => this.cancelPermission(id, permission), this.permissionTimeoutMs);
-    const permission: Permission = { connection, request, timer, delivered: new Set() };
+    const owner = sessionStr ? this.sessionOwners.get(sessionStr) : undefined;
+    const permission: Permission = { connection, request, timer, delivered: new Set(), ...(owner ? { owner } : {}) };
     this.permissions.set(id, permission);
-    const channels = [...this.channels.values()].filter((channel) => !permission.delivered.has(channel));
+    const channels = [...this.channels.values()].filter((channel) =>
+      (!permission.owner || channel === permission.owner) && !permission.delivered.has(channel));
     for (const channel of channels) permission.delivered.add(channel);
     for (const channel of channels) this.deliver(channel, { ...request, id });
     this.callback(() => this.options.onPermission?.(sessionStr, request));
@@ -867,6 +888,7 @@ export class AcpHub {
 
   private offerPermission(id: string, permission: Permission, channel: AcpChannel): void {
     if (this.stopped || !this.permissions.has(id) || permission.delivered.has(channel) || this.channels.get(channel.id) !== channel) return;
+    if (permission.owner && permission.owner !== channel) return;
     permission.delivered.add(channel);
     this.deliver(channel, { ...permission.request, id });
   }

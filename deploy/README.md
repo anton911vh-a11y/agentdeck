@@ -4,9 +4,10 @@
 
 1. Создайте DNS-запись `A` для `relay.example.com` с публичным IPv4 VPS. Добавляйте `AAAA` только если VPS доступен по IPv6.
 2. Откройте входящие TCP-порты 80 и 443 в firewall VPS и в панели провайдера. Сохраните доступ к SSH. Порт 8787 остаётся во внутренней сети Docker. На компьютере с агентами входящие порты не нужны.
-3. Установите Docker Engine с плагином Compose. В корне репозитория подготовьте настройки и укажите свои домен и email.
+3. Установите Docker Engine с плагином Compose. В корне репозитория соберите артефакты для `/download/*` (`bash scripts/build-apk.sh` либо отдельно `npm run build && node scripts/build-windows-bundle.mjs` и APK в `dist/agentdeck-debug.apk`), затем подготовьте настройки и укажите свои домен и email. Docker-образ включает `dist/install-*`, `dist/agentdeck-host-*`, `dist/version.json` и APK.
 
    ```bash
+   bash scripts/build-apk.sh
    cp deploy/.env.example deploy/.env
    chmod 600 deploy/.env
    nano deploy/.env
@@ -16,7 +17,7 @@
 
    Caddy получит сертификат, перенаправит HTTP на HTTPS и передаст WebSocket-подключения relay. Если `RELAY_SECRET` пуст, relay создаст постоянный ключ в томе данных. Для диагностики используйте `docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs --tail=100`.
 
-4. В приложении введите `https://relay.example.com` и зарегистрируйте аккаунт. После регистрации нужных аккаунтов установите `ALLOW_REGISTRATION=false` в `deploy/.env` и примените настройки.
+4. В приложении введите `https://relay.example.com` и зарегистрируйте первого владельца (при `ALLOW_REGISTRATION=first-user` последующие самрегистрации закрыты). Чтобы полностью отключить регистрацию, установите `ALLOW_REGISTRATION=false` в `deploy/.env` и примените настройки.
 
    ```bash
    docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d relay
@@ -47,7 +48,7 @@ tar -tzf relay-backup.tar.gz
 
 Соберите bundle командой `npm run build -w @agentdeck/relay`. Скопируйте `packages/relay/dist/relay.mjs` в `/opt/agentdeck/relay.mjs`, а `node_modules/ws` в `/opt/agentdeck/node_modules/ws`. Установите Node 24 в `/usr/bin/node` или укажите его фактический путь в `ExecStart`.
 
-Создайте `/etc/agentdeck/relay.env` с правами `0600`. Укажите `PUBLIC_URL=https://relay.example.com` и нужное значение `ALLOW_REGISTRATION`. При использовании отдельного Caddy направьте `reverse_proxy` на `127.0.0.1:8787`, а для передачи IP клиента из приведённого Caddyfile установите `TRUST_PROXY=true`. Systemd создаст каталог данных `/var/lib/agentdeck-relay`.
+Создайте `/etc/agentdeck/relay.env` с правами `0600`. Укажите `PUBLIC_URL=https://relay.example.com` и `ALLOW_REGISTRATION=first-user` на время создания владельца (затем `false`). При использовании отдельного Caddy/nginx на той же машине направьте `reverse_proxy` на `127.0.0.1:8787`, установите `TRUST_PROXY=true` и (при необходимости) `TRUSTED_PROXIES=127.0.0.1,::1` — заголовок `X-AgentDeck-Client-IP` принимается только от перечисленных прокси. Systemd создаст каталог данных `/var/lib/agentdeck-relay`.
 
 ```bash
 sudo install -m 0644 deploy/relay.service /etc/systemd/system/agentdeck-relay.service
@@ -56,10 +57,12 @@ sudo systemctl enable --now agentdeck-relay
 sudo journalctl -u agentdeck-relay -n 100
 ```
 
-## Резервный режим в локальной сети
+## Локальный режим (loopback)
 
-Подставьте LAN-адрес компьютера с relay вместо `192.168.1.50`. Разрешите TCP 8787 только в своей подсети. Используйте тот же адрес в приложении и при привязке хоста. Этот режим передаёт учётные данные по HTTP и подходит только для доверенной сети.
+Для локальной разработки/тестирования используйте `127.0.0.1` или `localhost` — только для них (и `.local` имён) клиенты разрешают plain HTTP.
 
 ```bash
-HOST=192.168.1.50 PORT=8787 PUBLIC_URL=http://192.168.1.50:8787 DATA_DIR=./data npm run start -w @agentdeck/relay
+HOST=127.0.0.1 PORT=8787 PUBLIC_URL=http://127.0.0.1:8787 DATA_DIR=./data npm run start -w @agentdeck/relay
 ```
+
+Для доступа из LAN публикуйте relay через HTTPS (Caddy/nginx с доверенным сертификатом): Android и desktop-клиенты отклоняют `http://` для LAN-IP и внешних доменов.

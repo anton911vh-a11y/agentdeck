@@ -4,11 +4,19 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Stage bundled Relay payload inside Android assets so users can deploy new VPS hosts directly from the app.
 DEPLOY_ASSETS="$ROOT_DIR/android/app/src/main/assets/deploy"
+DEPLOY_DOWNLOADS="$DEPLOY_ASSETS/downloads"
 npm --prefix "$ROOT_DIR" --workspace=@agentdeck/relay run build
-mkdir -p "$DEPLOY_ASSETS"
+mkdir -p "$DEPLOY_ASSETS" "$DEPLOY_DOWNLOADS"
 rm -f "$DEPLOY_ASSETS/relay-ws.tar.gz"
 cp "$ROOT_DIR/packages/relay/dist/relay.mjs" "$DEPLOY_ASSETS/relay.mjs"
 tar -cf "$DEPLOY_ASSETS/relay-ws.tar" -C "$ROOT_DIR/node_modules" ws
+
+# Build host bundles/installers so VPS deployments can serve them from /download/*.
+npm --prefix "$ROOT_DIR" --workspace=@agentdeck/host-agent run build
+node "$ROOT_DIR/scripts/build-windows-bundle.mjs"
+for file in install-windows.ps1 agentdeck-host-windows.zip install-linux.sh agentdeck-host-linux.tar.gz; do
+  cp "$ROOT_DIR/dist/$file" "$DEPLOY_DOWNLOADS/$file"
+done
 
 cd "$ROOT_DIR/android"
 

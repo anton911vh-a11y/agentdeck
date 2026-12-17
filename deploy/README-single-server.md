@@ -21,15 +21,16 @@ scp deploy/relay.service root@SERVER_IP:/etc/systemd/system/agentdeck-relay.serv
 ssh root@SERVER_IP 'install -d -m 0750 /etc/agentdeck; cat > /etc/agentdeck/relay.env <<EOF
 PUBLIC_URL=https://relay.example.com:8444
 RELAY_SECRET=$(openssl rand -hex 32)
-ALLOW_REGISTRATION=false
+ALLOW_REGISTRATION=first-user
 TRUST_PROXY=true
+TRUSTED_PROXIES=127.0.0.1,::1
 EOF
 chmod 600 /etc/agentdeck/relay.env
 systemctl daemon-reload && systemctl enable --now agentdeck-relay
 curl -fsS http://127.0.0.1:8787/v1/healthz'
 ```
 
-`ALLOW_REGISTRATION=true` включайте только на время создания первого аккаунта (администратора), затем поставьте `false` и перезапустите `agentdeck-relay`. Остальных пользователей администратор может добавлять прямо из приложения (*Настройки → Пользователи сервера*).
+Для первичной установки используйте `ALLOW_REGISTRATION=first-user`: первый зарегистрированный аккаунт станет администратором, а последующие самрегистрации будут отклонены. После создания владельца выставьте `ALLOW_REGISTRATION=false` и перезапустите `agentdeck-relay`. Остальных пользователей администратор может добавлять прямо из приложения (*Настройки → Пользователи сервера*).
 
 ## 2. nginx и TLS
 
@@ -74,7 +75,11 @@ RELAY_URL=https://relay.example.com:8444 EMAIL=admin@example.com PASSWORD=... AG
   npx tsx scripts/verify-production.ts
 ```
 
-## 4. Эксплуатация
+## 4. Публичные скачивания
+
+Relay отдаёт публично (без авторизации): `install-windows.ps1`, `agentdeck-host-windows.zip`, `install-linux.sh`, `agentdeck-host-linux.tar.gz` и `version.json`. APK `/download/agentdeck.apk` по умолчанию требует авторизацию (`ALLOW_PUBLIC_APK=false`). Скопируйте артефакты из `dist/` в `/opt/agentdeck/dist/` и укажите `APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk`, чтобы обновления работали через ваш сервер.
+
+## 5. Эксплуатация
 
 - Логи relay: `journalctl -u agentdeck-relay -f`
 - Данные: `/var/lib/agentdeck-relay` (`DynamicUser=yes`, `0700`)

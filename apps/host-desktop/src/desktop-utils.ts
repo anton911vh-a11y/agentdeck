@@ -1,5 +1,11 @@
 import type { PairLink } from "./shared.ts";
 
+// Mirrors Android isCleartextAllowedHost: plain HTTP is only allowed for loopback and .local.
+export function isCleartextAllowedHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "local" || host.endsWith(".local");
+}
+
 export function parseDeepLink(raw: string): PairLink | undefined {
   const value = raw.trim();
   if (!value.toLowerCase().startsWith("agentdeck://")) return undefined;
@@ -24,6 +30,7 @@ export function parseDeepLink(raw: string): PairLink | undefined {
     return undefined;
   }
   if (parsedRelay.protocol !== "https:" && parsedRelay.protocol !== "http:") return undefined;
+  if (parsedRelay.protocol === "http:" && !isCleartextAllowedHost(parsedRelay.hostname)) return undefined;
   return { relay: parsedRelay.origin, code, ...(name ? { name } : {}) };
 }
 
@@ -44,6 +51,10 @@ export function validateRelayUrl(raw: string): string | undefined {
     return "Адрес Relay должен начинаться с https:// или http://";
   }
   if (!url.hostname) return "Некорректный адрес Relay-сервера";
+  if (url.username || url.password) return "Адрес Relay не должен содержать логин и пароль";
+  if (url.protocol === "http:" && !isCleartextAllowedHost(url.hostname)) {
+    return "Для внешних серверов используйте защищённый протокол https://";
+  }
   return undefined;
 }
 

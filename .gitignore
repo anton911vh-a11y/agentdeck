@@ -1,5 +1,8 @@
 node_modules/
 dist/
+!/dist/
+/dist/*
+!/dist/.gitkeep
 *.log
 .DS_Store
 .env

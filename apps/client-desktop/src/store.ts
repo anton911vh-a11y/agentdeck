@@ -26,6 +26,8 @@ export interface DiskState {
 export interface StoreCrypto {
   seal(plain: string): string;
   unseal(sealed: string): string;
+  /** Whether sealed values can be persisted securely (OS keychain/encryption available). */
+  isSecure?(): boolean;
 }
 
 export interface ActiveSession {
@@ -79,8 +81,15 @@ export class ProfileStore {
   private persist(): void {
     mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
     const temp = `${this.filePath}.${randomUUID()}.tmp`;
+    const secure = this.crypto.isSecure ? this.crypto.isSecure() : true;
+    const diskState: DiskState = secure
+      ? this.state
+      : {
+          ...(this.state.activeOrigin ? { activeOrigin: this.state.activeOrigin } : {}),
+          profiles: this.state.profiles.map(({ sealed: _sealed, ...profile }) => profile),
+        };
     try {
-      writeFileSync(temp, JSON.stringify(this.state, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+      writeFileSync(temp, JSON.stringify(diskState, null, 2) + "\n", { mode: 0o600, flag: "wx" });
       renameSync(temp, this.filePath);
     } finally {
       rmSync(temp, { force: true });

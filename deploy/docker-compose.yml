@@ -8,8 +8,11 @@ services:
     environment:
       PUBLIC_URL: https://${RELAY_DOMAIN:?Set RELAY_DOMAIN in deploy/.env}
       RELAY_SECRET: ${RELAY_SECRET:-}
-      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-first-user}
       TRUST_PROXY: "true"
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      APP_VERSION: 0.0.18
+      APP_VERSION_CODE: 18
     volumes:
       - relay_data:/data
     healthcheck:

@@ -433,7 +433,31 @@ internal suspend fun deployVps(
                 "chmod 0644 /opt/agentdeck/relay.mjs && chmod -R a+rX /opt/agentdeck/node_modules",
             "Не удалось распаковать Relay на сервере",
         )
-        report(3, "Файлы Relay распакованы", "Uploaded relay.mjs (${relayBytes.size} bytes) + ws dependency")
+        val downloadNames = listOf(
+            "install-windows.ps1",
+            "agentdeck-host-windows.zip",
+            "install-linux.sh",
+            "agentdeck-host-linux.tar.gz",
+        )
+        var uploadedDownloads = 0
+        for (name in downloadNames) {
+            val bytes = runCatching { context.assets.open("deploy/downloads/$name").use { it.readBytes() } }.getOrNull() ?: continue
+            sftpWriteBytes(session, bytes, "/opt/agentdeck/dist/$name", 0b110_100_100)
+            uploadedDownloads++
+        }
+        var uploadedApk = false
+        runCatching {
+            val apkFile = java.io.File(context.applicationInfo.sourceDir)
+            if (apkFile.isFile) {
+                sftpWriteBytes(session, apkFile.readBytes(), "/opt/agentdeck/dist/agentdeck-debug.apk", 0b110_100_100)
+                uploadedApk = true
+            }
+        }
+        report(
+            3,
+            "Файлы Relay распакованы",
+            "Uploaded relay.mjs (${relayBytes.size} bytes) + ws dependency, downloads=$uploadedDownloads, apk=$uploadedApk",
+        )
 
         // Step 4: Configure environment + systemd service
         report(4, "Настройка службы agentdeck-relay…")
@@ -444,12 +468,15 @@ internal suspend fun deployVps(
         val envInit = """
 PUBLIC_URL=$publicUrl
 RELAY_SECRET=$randomSecret
-ALLOW_REGISTRATION=true
+ALLOW_REGISTRATION=first-user
 ALLOW_PUBLIC_APK=false
 TRUST_PROXY=true
+TRUSTED_PROXIES=127.0.0.1,::1
 APP_VERSION=$APP_VERSION
+APP_VERSION_CODE=$APP_VERSION_CODE
 APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk
 """.trimIndent() + "\n"
+        val lockedEnv = envInit.replace("ALLOW_REGISTRATION=first-user", "ALLOW_REGISTRATION=false")
         sshRunChecked(session, "install -d -m 0750 /etc/agentdeck", "Не удалось создать /etc/agentdeck")
         sftpWriteBytes(session, envInit.toByteArray(Charsets.UTF_8), "/etc/agentdeck/relay.env", 0b110_000_000)
         sftpWriteBytes(
@@ -466,11 +493,41 @@ APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk
         )
         report(4, "Служба agentdeck-relay запущена", "Relay healthz OK on 127.0.0.1:$loopbackPort")
 
-        // Step 5: Non-destructive nginx + TLS on isolated port
-        report(5, "Настройка изолированного HTTPS nginx на порту ${config.publicPort}…")
+        // Step 5: Create owner account before exposing the relay via nginx, then lock registration.
+        report(5, "Создание учётной записи владельца…")
+        val regJson = buildJsonObject {
+            put("email", config.adminEmail.trim())
+            put("password", config.adminPassword)
+            put("displayName", config.adminName.trim().ifBlank { "Владелец" })
+        }.toString()
+        val regPath = "/etc/agentdeck/owner-register.json"
+        sftpWriteBytes(session, regJson.toByteArray(Charsets.UTF_8), regPath, 0b110_000_000)
+        val regOut = sshExec(
+            session,
+            "curl -sS -w '\\n%{http_code}' -H 'Content-Type: application/json' -d @${shellQuote(regPath)} " +
+                "http://127.0.0.1:$loopbackPort/v1/auth/register; rc=\$?; rm -f ${shellQuote(regPath)}; exit \$rc",
+        )
+        val regLines = regOut.stdout.trim().lines()
+        val regHttp = regLines.lastOrNull()?.toIntOrNull() ?: 0
+        val restartCmd = "systemctl restart agentdeck-relay && " +
+            "for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS http://127.0.0.1:$loopbackPort/v1/healthz && exit 0; sleep 1; done; exit 1"
+        if (regOut.code != 0 || regHttp != 201) {
+            val lockError = runCatching {
+                sftpWriteBytes(session, lockedEnv.toByteArray(Charsets.UTF_8), "/etc/agentdeck/relay.env", 0b110_000_000)
+                sshRunChecked(session, restartCmd, "Не удалось перезапустить Relay после закрытия регистрации")
+            }.exceptionOrNull()
+            val lockNote = if (lockError == null) "Регистрация закрыта." else "Не удалось закрыть регистрацию: ${lockError.message.orEmpty()}"
+            throw RelayError("Не удалось создать аккаунт владельца (HTTP $regHttp). $lockNote")
+        }
+        sftpWriteBytes(session, lockedEnv.toByteArray(Charsets.UTF_8), "/etc/agentdeck/relay.env", 0b110_000_000)
+        sshRunChecked(session, restartCmd, "Не удалось перезапустить Relay после закрытия регистрации")
+        report(5, "Владелец создан, регистрация закрыта", "Owner registered; ALLOW_REGISTRATION=false")
+
+        // Step 6: Non-destructive nginx + TLS on isolated port
+        report(6, "Настройка изолированного HTTPS nginx на порту ${config.publicPort}…")
         val hasNginx = sshExec(session, "command -v nginx && command -v openssl && command -v curl").code == 0
         if (!hasNginx) {
-            report(5, "Установка nginx и openssl…", "Installing nginx and openssl")
+            report(6, "Установка nginx и openssl…", "Installing nginx and openssl")
             sshRunChecked(
                 session,
                 "if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -y && apt-get install -y nginx openssl curl; " +
@@ -494,7 +551,7 @@ APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk
             if (hasLe) {
                 certPath = leFull
                 keyPath = leKey
-                report(5, "Найден существующий сертификат Let's Encrypt для $domain", "Using existing Let's Encrypt cert for $domain")
+                report(6, "Найден существующий сертификат Let's Encrypt для $domain", "Using existing Let's Encrypt cert for $domain")
             } else if (80 !in busyPorts) {
                 val leTry = sshExec(
                     session,
@@ -504,7 +561,7 @@ APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk
                 if (leTry.code == 0 && sshExec(session, "test -s ${shellQuote(leFull)}").code == 0) {
                     certPath = leFull
                     keyPath = leKey
-                    report(5, "Выпущен сертификат Let's Encrypt для $domain", "Issued Let's Encrypt cert for $domain")
+                    report(6, "Выпущен сертификат Let's Encrypt для $domain", "Issued Let's Encrypt cert for $domain")
                 }
             }
         }
@@ -527,7 +584,7 @@ APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk
             )
             pinnedSha256 = parseSha256Fingerprint(fpOut)
                 ?: throw RelayError("Некорректный SHA-256 отпечаток сертификата")
-            report(5, "Сгенерирован TLS-сертификат (SHA-256 pinning)", "TLS cert SHA-256=${pinnedSha256.take(16)}…")
+            report(6, "Сгенерирован TLS-сертификат (SHA-256 pinning)", "TLS cert SHA-256=${pinnedSha256.take(16)}…")
         }
 
         val nginxConfPath = "/etc/nginx/conf.d/agentdeck-relay-${config.publicPort}.conf"
@@ -547,34 +604,8 @@ APK_PATH=/opt/agentdeck/dist/agentdeck-debug.apk
             "Не удалось применить конфигурацию nginx",
         )
         sshExec(session, "if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then ufw allow ${config.publicPort}/tcp; fi")
-        report(5, "HTTPS-прокси активен на порту ${config.publicPort}", "nginx reloaded safely on port ${config.publicPort}")
+        report(6, "HTTPS-прокси активен на порту ${config.publicPort}", "nginx reloaded safely on port ${config.publicPort}")
 
-        // Step 6: Create owner account & lock registration
-        report(6, "Создание учётной записи владельца…")
-        val regJson = buildJsonObject {
-            put("email", config.adminEmail.trim())
-            put("password", config.adminPassword)
-            put("displayName", config.adminName.trim().ifBlank { "Владелец" })
-        }.toString()
-        val regB64 = Base64.encodeToString(regJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val regOut = sshExec(
-            session,
-            "printf '%s' ${shellQuote(regB64)} | base64 -d | curl -sS -w '\\n%{http_code}' -H 'Content-Type: application/json' -d @- http://127.0.0.1:$loopbackPort/v1/auth/register",
-        )
-        val regLines = regOut.stdout.trim().lines()
-        val regHttp = regLines.lastOrNull()?.toIntOrNull() ?: 0
-        if (regOut.code != 0 || regHttp !in listOf(201, 409)) {
-            throw RelayError("Не удалось создать аккаунт владельца (HTTP $regHttp)")
-        }
-
-        val lockedEnv = envInit.replace("ALLOW_REGISTRATION=true", "ALLOW_REGISTRATION=false")
-        sftpWriteBytes(session, lockedEnv.toByteArray(Charsets.UTF_8), "/etc/agentdeck/relay.env", 0b110_000_000)
-        sshRunChecked(
-            session,
-            "systemctl restart agentdeck-relay && " +
-                "for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS http://127.0.0.1:$loopbackPort/v1/healthz && exit 0; sleep 1; done; exit 1",
-            "Не удалось перезапустить Relay после закрытия регистрации",
-        )
         report(7, "Готово! Сервер развёрнут: $publicUrl", "Deployment finished: $publicUrl")
 
         VpsDeployResult(

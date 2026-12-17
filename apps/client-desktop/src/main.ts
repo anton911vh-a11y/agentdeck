@@ -8,7 +8,7 @@ import { basename, join, resolve } from "node:path";
 import { RelayClient, RelayError } from "./relay.ts";
 import type { AgentDraft, AttachedFile, ClientEvent, LoginInput } from "./shared.ts";
 import { ProfileStore, type StoreCrypto } from "./store.ts";
-import { isImageMime, mimeForPath } from "./utils.ts";
+import { isAllowedWebUiNavigation, isImageMime, mimeForPath } from "./utils.ts";
 
 const APP_NAME = "AgentDeck Desktop";
 const clientHome = resolve(process.env.AGENTDECK_CLIENT_HOME || join(homedir(), ".agentdeck-desktop"));
@@ -30,13 +30,20 @@ let store: ProfileStore;
 
 function buildCrypto(): StoreCrypto {
   return {
+    isSecure(): boolean {
+      try {
+        return safeStorage.isEncryptionAvailable();
+      } catch {
+        return false;
+      }
+    },
     seal(plain: string): string {
       try {
         if (safeStorage.isEncryptionAvailable()) {
           return "enc:" + safeStorage.encryptString(plain).toString("base64");
         }
       } catch {
-        // Fall through to the obfuscated local storage below.
+        // Fall through to in-memory-only storage below; ProfileStore won't persist it.
       }
       return "b64:" + Buffer.from(plain, "utf8").toString("base64");
     },
@@ -46,6 +53,7 @@ function buildCrypto(): StoreCrypto {
         return safeStorage.decryptString(Buffer.from(sealed.slice(4), "base64"));
       }
       if (sealed.startsWith("b64:")) {
+        // Legacy/in-memory fallback only; never written to disk while encryption is unavailable.
         return Buffer.from(sealed.slice(4), "base64").toString("utf8");
       }
       throw new Error("Unknown secret format");
@@ -202,6 +210,13 @@ async function openWebUi(hostId: string, agentId: string): Promise<void> {
       sameSite: "lax",
     });
   }
+  const guardNavigation = (event: { preventDefault(): void }, target: string) => {
+    if (origin && isAllowedWebUiNavigation(target, origin, hostId)) return;
+    event.preventDefault();
+    if (target.startsWith("https://") || target.startsWith("http://")) void shell.openExternal(target);
+  };
+  webWindow.webContents.on("will-navigate", guardNavigation);
+  webWindow.webContents.on("will-redirect", guardNavigation);
   webWindow.webContents.setWindowOpenHandler(({ url: target }) => {
     if (target.startsWith("https://") || target.startsWith("http://")) void shell.openExternal(target);
     return { action: "deny" };
