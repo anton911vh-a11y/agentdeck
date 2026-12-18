@@ -116,10 +116,9 @@ internal class AppUpdater(
             }
             val githubJob = async {
                 runCatching {
-                    val allowPrerelease = UPDATE_CHANNEL == "alpha"
-                    // Alpha builds accept prereleases, so read the release list instead of releases/latest.
+                    // Only normal (non-prerelease) releases are offered.
                     val raw = container.relay.fetchRawText("https://api.github.com/repos/$GITHUB_REPO/releases?per_page=20")
-                    val releases = parseGitHubReleases(raw, allowPrerelease)
+                    val releases = parseGitHubReleases(raw, allowPrerelease = false)
                     val release = releases
                         .filter { compareSemver(it.version, currentVersion) > 0 }
                         .maxWithOrNull { x, y -> compareSemver(x.version, y.version) }

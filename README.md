@@ -44,7 +44,7 @@ npm run dev:relay
 npm exec agentdeck-host -- pair <КОД> --relay http://127.0.0.1:8787
 npm exec agentdeck-host -- run
 
-# 4. Сборка Android APK (alpha, release-подпись)
+# 4. Сборка Android APK (release-подпись)
 #    Для подписи положите release-keystore в android/app/agentdeck-release.keystore
 #    и параметры в android/keystore.properties (файлы в .gitignore).
 bash scripts/build-apk.sh
@@ -70,7 +70,7 @@ adb install -r dist/agentdeck.apk
 
 Актуальные установщики публикуются в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest).
 
-**Android (alpha-тестирование):** сборки выходят в release-режиме (не debug) и публикуются как prerelease-релизы; в каждом релизе лежат `agentdeck.apk` и `version.json` (канал `alpha`, размер и SHA-256 APK для автообновления). Скачать последнюю alpha-версию: [agentdeck.apk](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.35/agentdeck.apk) или из ассетов prerelease-релизов.
+**Android:** сборки выходят в release-режиме (не debug) и публикуются как обычные релизы; в каждом релизе лежат `agentdeck.apk` и `version.json` (канал `stable`, размер и SHA-256 APK для автообновления). Скачать последнюю версию: [agentdeck.apk](https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/agentdeck.apk) или из ассетов релиза.
 
 ### macOS
 

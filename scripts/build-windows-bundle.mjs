@@ -69,7 +69,7 @@ try {
 
   const manifest = {
     appVersion,
-    channel: rootPkg.releaseChannel || "stable",
+    channel: "stable",
     versionCode,
     tag: `v${appVersion}`,
     githubRepo: "anton911vh-a11y/agentdeck",

@@ -29,4 +29,5 @@ apps/client-desktop/release/
 .gigatool/
 .mimosa/
 shared-prototype-*.mjs
+shared-prototype.mjs
 shared/

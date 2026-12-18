@@ -21,7 +21,7 @@ const fileField = (name, field) => {
 };
 const manifest = {
   appVersion: versionName,
-  channel: pkg.releaseChannel || "stable",
+  channel: "stable",
   versionCode,
   tag: "v" + versionName,
   githubRepo: "anton911vh-a11y/agentdeck",

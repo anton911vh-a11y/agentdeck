@@ -155,13 +155,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          CHANNEL=$(node -p "require('./package.json').releaseChannel || 'stable'")
-          EXTRA=""
           TITLE="AgentDeck $GITHUB_REF_NAME"
-          if [ "$CHANNEL" = "alpha" ]; then EXTRA="--prerelease"; TITLE="$TITLE · alpha"; fi
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" $EXTRA \
-              --title "$TITLE" --generate-notes
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" --prerelease=false --latest
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" --generate-notes --latest
+          fi
           shopt -s nullglob
           files=(artifacts/*)
           if [ "${#files[@]}" -gt 0 ]; then

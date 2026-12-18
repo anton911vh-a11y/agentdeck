@@ -27,8 +27,8 @@ android {
         applicationId = "com.agentdeck.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 35
-        versionName = "0.0.35"
+        versionCode = 36
+        versionName = "0.0.36"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -46,7 +46,7 @@ android {
     }
     buildTypes {
         release {
-            // Alpha builds are release builds (non-debuggable). Signed with the release
+            // Release builds are non-debuggable. Signed with the release
             // keystore when ANDROID_KEYSTORE_PATH (or android/app/agentdeck-release.keystore)
             // is available, otherwise fall back to the debug key so the APK stays installable.
             isDebuggable = false

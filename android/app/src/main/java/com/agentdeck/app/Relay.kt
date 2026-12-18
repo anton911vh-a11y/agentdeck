@@ -38,7 +38,6 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal const val DEFAULT_RELAY = ""
-internal const val UPDATE_CHANNEL = "alpha"
 internal const val APP_VERSION = BuildConfig.VERSION_NAME
 internal const val APP_VERSION_CODE = BuildConfig.VERSION_CODE
 internal const val GITHUB_REPO = "anton911vh-a11y/agentdeck"
