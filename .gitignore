@@ -24,3 +24,9 @@ coverage/
 apps/host-desktop/release/
 
 apps/client-desktop/release/
+
+# Local scratch and prototypes
+.gigatool/
+.mimosa/
+shared-prototype-*.mjs
+shared/
