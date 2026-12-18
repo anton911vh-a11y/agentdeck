@@ -914,7 +914,10 @@ describe("relay API and tunnel", () => {
 
     const taskRes = await env.api(`/v1/rooms/${roomId}/tasks`, "POST", {
       title: "Починить сборку",
-      subtasks: ["Собрать APK", "Проверить отчёт"],
+      subtasks: [
+        { title: "Собрать APK", assignee: `agent:${roomHost.hostId}:zcode` },
+        { title: "Проверить отчёт", assignee: `agent:${workerHost.hostId}:claude` },
+      ],
       maxAttempts: 2,
     }, owner.accessToken);
     expect(taskRes.status).toBe(201);
@@ -927,10 +930,13 @@ describe("relay API and tunnel", () => {
 
     const subtasks = [...roomState.tasks.values()].filter(task => task.parentId === createdTask.taskId);
     expect(subtasks).toHaveLength(2);
-    expect(subtasks[0]).toMatchObject({
+    const subtaskFor = (title: string) => subtasks.find(task => task.title === title)!;
+    const buildSubtask = subtaskFor("Собрать APK");
+    const checkSubtask = subtaskFor("Проверить отчёт");
+    expect(buildSubtask).toMatchObject({
       title: "Собрать APK", assignee: `agent:${roomHost.hostId}:zcode`, model: "GLM-5.3-Flash", maxAttempts: 2, status: "in_progress", attempts: 1,
     });
-    expect(subtasks[1]).toMatchObject({
+    expect(checkSubtask).toMatchObject({
       title: "Проверить отчёт", assignee: `agent:${workerHost.hostId}:claude`, model: "claude-sonnet-4.6", status: "in_progress", attempts: 1,
     });
     // ACP harness is never started via task.create; only exec-capable team actors get subtasks.
@@ -947,15 +953,15 @@ describe("relay API and tunnel", () => {
     await vi.waitFor(() => expect(workerTasks.size).toBe(3));
     const retry = [...workerTasks.entries()].find(([id]) => !firstWorkerTasks.some(([first]) => first === id))!;
     expect(retry[1]).toEqual({ agentId: "claude", prompt: claudeTask[1].prompt });
-    expect(roomState.tasks.get(subtasks[1].id as string)).toMatchObject({ attempts: 2 });
+    expect(roomState.tasks.get(checkSubtask.id as string)).toMatchObject({ attempts: 2 });
 
     // First subtask succeeds and publishes its result to knowledge.
     finishWorkerTask(zcodeTask[0], "done", "APK собран успешно");
     await vi.waitFor(() => expect(roomState.knowledge.length).toBe(1));
-    expect(roomState.knowledge[0]).toMatchObject({ filename: `${subtasks[0].id}.md`, source: expect.stringMatching(/zcode$/) });
+    expect(roomState.knowledge[0]).toMatchObject({ filename: `${buildSubtask.id}.md`, source: expect.stringMatching(/zcode$/) });
     expect(String(roomState.knowledge[0].content)).toContain("APK собран успешно");
-    expect(roomState.tasks.get(subtasks[0].id as string)).toMatchObject({
-      status: "done", artifact: `knowledge/${subtasks[0].id}.md`,
+    expect(roomState.tasks.get(buildSubtask.id as string)).toMatchObject({
+      status: "done", artifact: `knowledge/${buildSubtask.id}.md`,
     });
 
     // Second attempt succeeds -> parent task is finalized with a summary and knowledge entry.
