@@ -70,7 +70,7 @@ adb install -r dist/agentdeck.apk
 
 Актуальные установщики публикуются в [GitHub Releases](https://github.com/anton911vh-a11y/agentdeck/releases/latest).
 
-**Android (alpha-тестирование):** сборки выходят в release-режиме (не debug) и публикуются как prerelease-релизы; в каждом релизе лежат `agentdeck.apk` и `version.json` (канал `alpha`, размер и SHA-256 APK для автообновления). Скачать последнюю alpha-версию: [agentdeck.apk](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.31/agentdeck.apk) или из ассетов prerelease-релизов.
+**Android (alpha-тестирование):** сборки выходят в release-режиме (не debug) и публикуются как prerelease-релизы; в каждом релизе лежат `agentdeck.apk` и `version.json` (канал `alpha`, размер и SHA-256 APK для автообновления). Скачать последнюю alpha-версию: [agentdeck.apk](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.35/agentdeck.apk) или из ассетов prerelease-релизов.
 
 ### macOS
 

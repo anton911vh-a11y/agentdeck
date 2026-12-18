@@ -1,6 +1,6 @@
 {
   "name": "@agentdeck/acp-bridge",
-  "version": "0.0.31",
+  "version": "0.0.35",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
