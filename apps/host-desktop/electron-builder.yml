@@ -19,6 +19,11 @@ extraResources:
     to: assets
 asar: true
 npmRebuild: false
+publish:
+  provider: github
+  owner: anton911vh-a11y
+  repo: agentdeck
+  releaseType: release
 artifactName: AgentDeck-Host-${version}-${os}-${arch}.${ext}
 protocols:
   - name: AgentDeck Host
@@ -27,8 +32,8 @@ protocols:
 mac:
   category: public.app-category.developer-tools
   icon: build/icon.png
-  identity: null
-  hardenedRuntime: false
+  identity: ${env.CSC_NAME}
+  hardenedRuntime: true
   gatekeeperAssess: false
   target:
     - dmg

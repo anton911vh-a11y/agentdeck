@@ -1,10 +1,10 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Room, RoomTeam, RoomTeamActor } from "../../protocol/src/index.ts";
 import {
-  deriveLeaderExecutors, planLeaderSubtasks, pickLeaderId, type LeaderHostInfo,
+  deriveLeaderExecutors, LeaderEngine, leaderRetryDelay, MAX_LEADER_SUBTASKS, planLeaderSubtasks, pickLeaderId, type LeaderHostInfo,
 } from "../src/leader.ts";
 import { Rooms } from "../src/rooms.ts";
 import { Store } from "../src/store.ts";
@@ -138,4 +138,40 @@ describe("leader engine planning", () => {
       mode: "manual", members: [{ kind: "agent", hostId: "h1", agentId: "claude", skills: "nope" }],
     })).toThrow(/skills/i);
   });
+  it("caps subtasks at 32 and computes exponential retry delays", () => {
+    const executorTeam: RoomTeam = { mode: "manual", members: [actor("h1", "zcode", { model: "GLM-5.4" })] };
+    const executors = deriveLeaderExecutors(executorTeam, hosts);
+    const atLimit = Array.from({ length: MAX_LEADER_SUBTASKS }, (_, index) => `Шаг ${index + 1}`).join("\n");
+    expect(MAX_LEADER_SUBTASKS).toBe(32);
+    expect(planLeaderSubtasks({ id: "rtask-000010", title: "Лимит", prompt: atLimit }, executors, executorTeam)).toHaveLength(32);
+    const overLimit = Array.from({ length: 33 }, (_, index) => `Шаг ${index + 1}`).join("\n");
+    expect(() => planLeaderSubtasks({ id: "rtask-000011", title: "Лимит", prompt: overLimit }, executors, executorTeam))
+      .toThrow(/Слишком много подзадач/);
+    expect([leaderRetryDelay(1), leaderRetryDelay(2), leaderRetryDelay(3), leaderRetryDelay(10)]).toEqual([1000, 2000, 4000, 30000]);
+    expect(leaderRetryDelay(3, 50)).toBe(200);
+  });
+
+  it("marks restored subtasks with a missing relay task as failed after a restart", async () => {
+    const commands: Array<{ cmd: string; payload: Record<string, unknown> }> = [];
+    const engine = new LeaderEngine({
+      room: () => undefined,
+      hosts: () => hosts,
+      roomCommand: async (_roomId, cmd, payload) => { commands.push({ cmd, payload }); return {}; },
+      createTask: async () => ({ taskId: "unused" }),
+      taskStatus: () => undefined,
+      loadRuns: () => [{
+        roomId: "room_restore", parentTaskId: "rtask-000001", parentTitle: "После рестарта", leaderId: "agent:h1:zcode",
+        finalized: false,
+        subtasks: [{
+          plan: { title: "Шаг", prompt: "Шаг", assignee: "agent:h1:zcode", hostId: "h1", agentId: "zcode", maxAttempts: 2 },
+          roomTaskId: "rtask-000002", attempts: 1, status: "running", relayTaskId: "exec-gone",
+        }],
+      }],
+    });
+    await vi.waitFor(() => expect(commands.some(command => command.cmd === "rooms.tasks.finish" && command.payload.outcome === "error")).toBe(true));
+    const failed = commands.find(command => command.cmd === "rooms.tasks.finish" && command.payload.taskId === "rtask-000002")!;
+    expect(String(failed.payload.summary)).toContain("relay перезапущен");
+    await vi.waitFor(() => expect(engine.isRunning("room_restore", "rtask-000001")).toBe(false));
+  });
+
 });

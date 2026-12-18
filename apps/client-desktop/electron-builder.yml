@@ -13,12 +13,17 @@ extraResources:
     to: assets
 asar: true
 npmRebuild: false
+publish:
+  provider: github
+  owner: anton911vh-a11y
+  repo: agentdeck
+  releaseType: release
 artifactName: AgentDeck-Desktop-${version}-${os}-${arch}.${ext}
 mac:
   category: public.app-category.productivity
   icon: build/icon.png
-  identity: null
-  hardenedRuntime: false
+  identity: ${env.CSC_NAME}
+  hardenedRuntime: true
   gatekeeperAssess: false
   target:
     - dmg

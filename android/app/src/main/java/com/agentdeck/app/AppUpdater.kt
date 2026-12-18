@@ -2,6 +2,10 @@ package com.agentdeck.app
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
 import java.security.MessageDigest
@@ -11,6 +15,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal fun needsUnknownSourcesPermission(sdkInt: Int, canRequestPackageInstalls: Boolean): Boolean =
+    sdkInt >= Build.VERSION_CODES.O && !canRequestPackageInstalls
 
 internal data class UpdateRelease(
     val version: String,
@@ -178,6 +185,14 @@ internal class AppUpdater(
                 apkFile.delete()
                 throw RelayError("Контрольная сумма APK не совпадает")
             }
+        }
+        if (needsUnknownSourcesPermission(Build.VERSION.SDK_INT, context.packageManager.canRequestPackageInstalls())) {
+            Toast.makeText(context, "Разрешите установку приложений из этого источника", Toast.LENGTH_LONG).show()
+            val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(settings)
+            throw RelayError("Разрешите установку приложений из этого источника и повторите обновление")
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {

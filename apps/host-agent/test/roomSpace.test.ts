@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -77,4 +77,28 @@ it("stores leader subtask assignee/model, counts attempts and syncs queue status
   });
   await expect(space.createTask({ title: "Bad", parentId: "../escape" })).rejects.toMatchObject({ code: "bad-request" });
   await expect(space.getTask({ taskId: "rtask-999999" })).resolves.toBeNull();
+});
+
+it("recovers a stale task lock after its TTL and keeps fresh locks", async () => {
+  const space = new RoomSpace(home, "room_locks");
+  const created = await space.createTask({ title: "Retry me" });
+  const lockDir = join(home, "shared", "rooms", "room_locks", "locks", `task-${created.taskId}.lock`);
+  await mkdir(lockDir, { recursive: true });
+  await writeFile(join(lockDir, "info"), JSON.stringify({ holder: "dead-agent", ts: Date.now(), ttl: 60_000 }));
+  expect(await space.claimTask({ taskId: created.taskId, agentId: "agent:h1:zcode" })).toMatchObject({ ok: false });
+  await writeFile(join(lockDir, "info"), JSON.stringify({ holder: "dead-agent", ts: Date.now() - 120_000, ttl: 60_000 }));
+  expect(await space.claimTask({ taskId: created.taskId, agentId: "agent:h1:zcode" })).toMatchObject({ ok: true, attempts: 1 });
+  expect(await space.finishTask({ taskId: created.taskId, agentId: "agent:h1:zcode", outcome: "done" })).toMatchObject({ ok: true });
+  await expect(stat(lockDir)).rejects.toThrow();
+});
+
+it("syncs the agent catalog into an existing room registry without losing the team", async () => {
+  const space = new RoomSpace(home, "room_catalog");
+  await space.setTeam({ mode: "manual", leader: "agent:h1:zcode", subordinates: [], experts: {} });
+  const catalog = await space.syncCatalog([
+    { id: "zcode", name: "ZCode", kind: "exec", status: "stopped", capabilities: { exec: true } },
+  ] as Parameters<RoomSpace["syncCatalog"]>[0]);
+  expect(catalog).toMatchObject([{ id: "zcode", harness: "ZCode", capabilities: ["exec"] }]);
+  expect(await space.listAgents()).toMatchObject([{ id: "zcode", harness: "ZCode" }]);
+  expect(await space.getTeam()).toMatchObject({ mode: "manual", leader: "agent:h1:zcode" });
 });

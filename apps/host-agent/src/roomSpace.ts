@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import { HostError, record, string, optionalString } from "./util.ts";
 
@@ -80,18 +80,33 @@ export class RoomSpace {
 
   private async acquireLock(resource: string, holder: string): Promise<boolean> {
     const lockDir = this.path("locks", `${resource}.lock`);
+    const tryCreate = async (): Promise<boolean> => {
+      try {
+        await mkdir(lockDir);
+        await writeFile(join(lockDir, "info"), JSON.stringify({ holder, ts: Date.now(), ttl: TTL_LOCK }));
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+        return false;
+      }
+    };
+    if (await tryCreate()) return true;
+    // Recover a lock left behind by a crashed process once its TTL expires.
     try {
-      await mkdir(lockDir);
-      await writeFile(join(lockDir, "info"), JSON.stringify({ holder, ts: Date.now(), ttl: TTL_LOCK }));
-      return true;
+      const info = JSON.parse(await readFile(join(lockDir, "info"), "utf8")) as { ts?: number; ttl?: number };
+      const ts = Number(info.ts);
+      const ttl = Number.isFinite(Number(info.ttl)) && Number(info.ttl) > 0 ? Number(info.ttl) : TTL_LOCK;
+      if (!Number.isFinite(ts) || Date.now() - ts <= ttl) return false;
+      await rm(lockDir, { recursive: true, force: true });
     } catch {
+      // A lock being created right now has no info file yet; treat it as fresh.
       return false;
     }
+    return tryCreate();
   }
 
   private async releaseLock(resource: string): Promise<void> {
-    try { await unlink(this.path("locks", `${resource}.lock`, "info")); } catch { /* ignore */ }
-    try { await unlink(this.path("locks", `${resource}.lock`)); } catch { /* ignore */ }
+    try { await rm(this.path("locks", `${resource}.lock`), { recursive: true, force: true }); } catch { /* ignore */ }
   }
 
   private async registry(): Promise<{ agents: RoomAgent[]; team: RoomTeam } | null> {
@@ -121,7 +136,7 @@ export class RoomSpace {
       weight: 1,
     }));
     const team: RoomTeam = current?.team ?? { mode: "manual", leader: null, subordinates: [], experts: {} };
-    if (!current) await this.writeRegistry({ agents: catalog, team });
+    await this.writeRegistry({ agents: catalog, team });
     return catalog;
   }
 

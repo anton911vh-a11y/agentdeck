@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
+import { autoUpdater } from "electron-updater";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,6 +29,18 @@ let lastTraySignature = "";
 let pendingDeepLinks: string[] = [];
 let windowLoaded = false;
 let startInTray = false;
+
+function setupAutoUpdater(): void {
+  if (!app.isPackaged) return;
+  try {
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.on("error", () => {});
+    void autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+  } catch {
+    // Auto-update is best-effort; the app remains usable without it.
+  }
+}
 
 function assetPath(name: string): string {
   return app.isPackaged
@@ -454,6 +467,7 @@ if (!gotLock) {
     controller.tick();
     pushState(true);
     createWindow();
+    setupAutoUpdater();
     setInterval(() => {
       controller.tick();
       pushState();

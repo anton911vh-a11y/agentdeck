@@ -1,5 +1,5 @@
 import type {
-  Room, RoomMember, RoomTeam, RoomTeamActor, RoomTeamCatalog, RoomTeamCatalogAgent, RoomTeamCatalogHost,
+  Room, RoomInvitationView, RoomMember, RoomTeam, RoomTeamActor, RoomTeamCatalog, RoomTeamCatalogAgent, RoomTeamCatalogHost,
   RoomTeamCatalogUser, WorkspaceBrowseResult,
 } from "../shared.ts";
 import { api, esc, friendlyError, hooks, S, showToast, fmtDateTime } from "./state.ts";
@@ -172,11 +172,33 @@ function knowledgeRow(entry: Record<string, unknown>): string {
     </div>`;
 }
 
+function invitationCard(invitation: RoomInvitationView): string {
+  return `
+    <div class="host-card">
+      <div class="host-head">
+        <div class="host-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg></div>
+        <div class="grow">
+          <div class="host-title">${esc(invitation.roomName)}</div>
+          <div class="host-meta">Пригласил: ${esc(invitation.invitedByName || invitation.invitedBy)}</div>
+          <div class="host-meta mono" title="Путь к проекту">${esc(invitation.projectPath)}</div>
+        </div>
+      </div>
+      <div class="host-actions">
+        <button class="btn small primary" type="button" data-action="room-invitation-join" data-room="${esc(invitation.roomId)}">Присоединиться</button>
+      </div>
+    </div>`;
+}
+
 export function renderRoomsView(): string {
-  if (S.roomsLoading && !S.rooms.length) return '<div class="empty">Загружаем комнаты…</div>';
+  if (S.roomsLoading && !S.rooms.length && !S.roomInvitations.length) return '<div class="empty">Загружаем комнаты…</div>';
   const error = S.roomsError ? `<div class="error-box">${esc(S.roomsError)}</div>` : "";
+  const invitations = S.roomInvitations.length
+    ? `<h2 style="font-size:15px;margin:0 0 10px">Входящие приглашения</h2>
+       <div class="hosts-grid" style="margin-bottom:18px">${S.roomInvitations.map(invitationCard).join("")}</div>`
+    : "";
   if (!S.rooms.length && !S.roomsLoading) {
     return `${error}
+      ${invitations}
       <div class="empty">
         <b>Комнат пока нет</b>
         Создайте комнату — это общее пространство, где участники и их агенты работают над одним проектом: вместе ведут задачи и знания.
@@ -184,6 +206,7 @@ export function renderRoomsView(): string {
       </div>`;
   }
   return `${error}
+    ${invitations}
     <div class="row between" style="margin-bottom:12px">
       <div class="muted small">${plural(S.rooms.length, "комната", "комнаты", "комнат")} · общее пространство с командой агентов</div>
       <div class="row">
@@ -223,7 +246,12 @@ function roomCard(room: Room): string {
 export async function loadRooms(showSpinner = false): Promise<void> {
   if (showSpinner) { S.roomsLoading = true; hooks.render(); }
   try {
-    S.rooms = await api.listRooms();
+    const [rooms, invitations] = await Promise.all([
+      api.listRooms(),
+      api.listRoomInvitations().catch(() => [] as RoomInvitationView[]),
+    ]);
+    S.rooms = rooms;
+    S.roomInvitations = invitations;
     S.roomsError = "";
   } catch (error) {
     S.roomsError = friendlyError(error);
@@ -460,6 +488,17 @@ export function roomDetailHtml(): string {
   }
   const host = S.hosts.find(h => h.id === room.hostId);
   const members = room.members?.map(m => memberRow(m, room)).join("") ?? "";
+  const pendingHosts = S.hosts.filter(host => !room.hostConsents?.[host.id] && host.id !== room.hostId);
+  const hostConsent = pendingHosts.length
+    ? `<div class="card" style="padding:12px 14px;margin-bottom:12px">
+        <div class="card-head" style="margin-bottom:8px"><div><h2 style="font-size:13px">Ваши компьютеры в комнате</h2>
+        <div class="muted small">Разрешите использование компьютера, чтобы его можно было добавить в команду комнаты.</div></div></div>
+        ${pendingHosts.map(host => `<div class="row between" style="padding:4px 0">
+          <span>${esc(host.name)}</span>
+          <button class="btn tiny" type="button" data-action="room-enable-host" data-room="${esc(room.id)}" data-host="${esc(host.id)}">Разрешить компьютер</button>
+        </div>`).join("")}
+      </div>`
+    : "";
   const allTasks = d.tasks.map(t => t as Record<string, unknown>);
   const childIds = new Set<string>();
   for (const task of allTasks) {
@@ -493,6 +532,7 @@ export function roomDetailHtml(): string {
       </div>
     </div>
     ${teamCardHtml(room, d.team ?? room.team)}
+    ${hostConsent}
     <div class="row" style="gap:14px;align-items:flex-start">
       <div class="card grow" style="min-width:260px">
         <div class="card-head"><div><h2 style="font-size:13px">Участники</h2><p>${plural(room.members?.length ?? 0, "участник", "участника", "участников")}</p></div></div>
@@ -675,6 +715,28 @@ export async function dispatchRoomTask(roomId: string, taskId: string): Promise<
       showToast(count ? `Лидер запустил подзадач: ${count}` : "Задача передана лидеру");
     }
     await refreshRoomSpace(roomId);
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export async function joinInvitation(roomId: string): Promise<void> {
+  try {
+    const room = await api.joinRoom(roomId);
+    showToast(`Вы присоединились к комнате «${room.name}»`);
+    await loadRooms();
+    await openRoom(room.id);
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export async function enableRoomHost(roomId: string, hostId: string): Promise<void> {
+  try {
+    const room = await api.enableRoomHost(roomId, hostId);
+    if (S.roomDetail?.room?.id === roomId) S.roomDetail.room = room;
+    showToast("Компьютер разрешён для комнаты");
+    hooks.render();
   } catch (error) {
     showToast(friendlyError(error), true);
   }

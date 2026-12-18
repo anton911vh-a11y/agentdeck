@@ -41,6 +41,9 @@ const bridge: DesktopBridge = {
   stopTaskStream: () => ipcRenderer.invoke("tasks:stopStream") as Promise<void>,
 
   listRooms: () => ipcRenderer.invoke("rooms:list") as Promise<Room[]>,
+  listRoomInvitations: () => ipcRenderer.invoke("rooms:invitations") as Promise<import("./shared.ts").RoomInvitationView[]>,
+  enableRoomHost: (roomId: string, hostId: string) =>
+    ipcRenderer.invoke("rooms:enableHost", roomId, hostId) as Promise<Room>,
   createRoom: (room: { name: string; projectPath: string; hostIds?: string[] }) =>
     ipcRenderer.invoke("rooms:create", room) as Promise<Room>,
   getRoom: (roomId: string) => ipcRenderer.invoke("rooms:get", roomId) as Promise<Room>,

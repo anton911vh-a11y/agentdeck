@@ -1,6 +1,6 @@
 import {
   harnessModelCatalog, nowIso, randomId,
-  type Room, type RoomInvitation, type RoomMember, type RoomRole, type RoomTeam, type RoomTeamActor,
+  type Room, type RoomInvitation, type RoomInvitationView, type RoomMember, type RoomRole, type RoomTeam, type RoomTeamActor,
   type RoomTeamCatalog, type RoomTeamCatalogAgent, type RoomTeamCatalogHost, type RoomTeamCatalogUser, type RoomTeamView,
 } from "../../protocol/src/index.ts";
 import { Store } from "./store.ts";
@@ -77,6 +77,9 @@ export class Rooms {
       hostId,
       members: [member],
       invitations: [],
+      // The room creator explicitly picked this host for the room, so its owner
+      // (the creator) has consented to its use here. Other hosts require enableHost.
+      hostConsents: { [hostId]: nowIso() },
       team: { mode: "manual" },
       createdAt: nowIso(),
     };
@@ -107,7 +110,12 @@ export class Rooms {
     const room = this.store.snapshot.rooms.find(row => row.id === roomId);
     if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
     requireRole(room, adminId, ["owner", "admin"]);
-    const target = field(body, "userId", 256);
+    const rawTarget = field(body, "userId", 256).trim();
+    const normalized = rawTarget.toLowerCase();
+    const targetUser = this.store.snapshot.users.find(user => user.id === rawTarget)
+      ?? this.store.snapshot.users.find(user => user.email.toLowerCase() === normalized);
+    if (!targetUser) throw new ApiError(404, "not-found", "Пользователь с таким email или ID не найден");
+    const target = targetUser.id;
     if (target === adminId) throw badRequest("Нельзя пригласить самого себя");
     if (room.members.some(member => member.userId === target)) throw badRequest("Пользователь уже участник");
     this.store.update(data => {
@@ -116,6 +124,48 @@ export class Rooms {
       row.invitations = row.invitations.filter(inv => inv.userId !== target);
       row.invitations.push({ userId: target, issuedBy: adminId, createdAt: nowIso(), expiresAt: expires(INVITATION_TTL_MS), used: false });
     });
+  }
+
+  /** Incoming live invitations for a user across all rooms. */
+  invitations(userId: string): RoomInvitationView[] {
+    const users = new Map(this.store.snapshot.users.map(user => [user.id, user]));
+    return this.store.snapshot.rooms.flatMap(room =>
+      room.invitations
+        .filter(invitation => invitation.userId === userId && !invitation.used && isLive(invitation.expiresAt))
+        .map(invitation => {
+          const inviter = users.get(invitation.issuedBy);
+          return {
+            roomId: room.id,
+            roomName: room.name,
+            projectPath: room.projectPath,
+            ownerId: room.ownerId,
+            invitedBy: invitation.issuedBy,
+            ...(inviter ? { invitedByName: inviter.displayName || inviter.email } : {}),
+            createdAt: invitation.createdAt,
+            expiresAt: invitation.expiresAt,
+          };
+        }));
+  }
+
+  /** Host owner explicitly consents to using their computer in a room team. */
+  enableHost(roomId: string, userId: string, hostId: string): Room {
+    const room = this.get(roomId, userId);
+    const host = this.store.snapshot.hosts.find(row => row.id === hostId);
+    if (!host) throw new ApiError(404, "not-found", "Компьютер не найден");
+    if (host.ownerId !== userId) throw new ApiError(403, "forbidden", "Только владелец компьютера может разрешить его использование");
+    this.store.update(data => {
+      const row = data.rooms.find(item => item.id === roomId);
+      if (!row) throw new ApiError(404, "not-found", "Комната не найдена");
+      row.hostConsents = { ...(row.hostConsents ?? {}), [hostId]: nowIso() };
+    });
+    return this.get(roomId, userId);
+  }
+
+  /** Owner/admin only: task auto-start and leader dispatch. */
+  assertCanDispatch(roomId: string, userId: string): void {
+    const room = this.store.snapshot.rooms.find(row => row.id === roomId);
+    if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
+    requireRole(room, userId, ["owner", "admin"]);
   }
 
   join(roomId: string, userId: string, displayName: string, email: string): Room {
@@ -268,6 +318,8 @@ export class Rooms {
         const host = this.store.snapshot.hosts.find(row => row.id === hostId);
         if (!host) throw badRequest("Компьютер не найден");
         if (!memberIds.has(host.ownerId)) throw new ApiError(403, "forbidden", "Компьютер принадлежит пользователю вне комнаты");
+        const consented = Boolean(room.hostConsents?.[host.id]) || (host.id === room.hostId && host.ownerId === room.ownerId);
+        if (!consented) throw new ApiError(403, "forbidden", "Владелец компьютера не разрешил использовать его в этой комнате");
         if (kind === "host") {
           push({
             id: `host:${host.id}`, kind: "host", hostId: host.id, userId: host.ownerId,

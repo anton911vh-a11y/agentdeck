@@ -454,22 +454,37 @@ export class HostController {
   }
 
   private async updateConfig(mutate: (config: HostConfigFile) => string | void): Promise<ActionResult> {
-    const config = this.readRawConfig();
-    if (!config) return { ok: false, error: "Компьютер не привязан" };
+    const initial = this.readRawConfig();
+    if (!initial) return { ok: false, error: "Компьютер не привязан" };
     const status = this.readStatus();
-    const external = status && status.hostId === config.hostId && isAlive(status.pid) && status.pid !== this.child?.pid;
+    const external = status && status.hostId === initial.hostId && isAlive(status.pid) && status.pid !== this.child?.pid;
     if (external) {
       return { ok: false, error: "Демон запущен как системная служба. Перезапустите службу AgentDeck Host после изменения настроек." };
     }
-    const error = mutate(config);
-    if (error) return { ok: false, error };
+    // Stop our daemon first so it cannot overwrite the config after we read it.
+    await this.stopChild();
+    let result: ActionResult;
     try {
-      writePrivate(this.configPath(), JSON.stringify(config, null, 2) + "\n");
-    } catch {
-      return { ok: false, error: "Не удалось сохранить конфигурацию" };
+      const config = this.readRawConfig();
+      if (!config) {
+        result = { ok: false, error: "Компьютер не привязан" };
+      } else {
+        const error = mutate(config);
+        if (error) {
+          result = { ok: false, error };
+        } else {
+          try {
+            writePrivate(this.configPath(), JSON.stringify(config, null, 2) + "\n");
+            result = { ok: true };
+          } catch {
+            result = { ok: false, error: "Не удалось сохранить конфигурацию" };
+          }
+        }
+      }
+    } finally {
+      await this.restartDaemon();
     }
-    await this.restartDaemon();
-    return { ok: true };
+    return result;
   }
 
   async updateHostName(name: string): Promise<ActionResult> {

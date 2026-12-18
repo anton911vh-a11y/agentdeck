@@ -25,11 +25,18 @@ export class Tunnel {
   private attempts = 0;
   private stopped = true;
 
+  private readonly heartbeatMs: number;
+  private readonly idleTimeoutMs: number;
+
   constructor(
     private readonly config: HostConfig,
     private readonly handlers: TunnelHandlers,
     private readonly logger?: Logger,
-  ) {}
+    options: { heartbeatMs?: number; idleTimeoutMs?: number } = {},
+  ) {
+    this.heartbeatMs = options.heartbeatMs ?? 25_000;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? 75_000;
+  }
 
   start(): void {
     if (!this.stopped) return;
@@ -82,9 +89,9 @@ export class Tunnel {
       lastActivity = Date.now();
       send({ type: "hello", hostId: this.config.hostId, version: this.config.version, host: this.handlers.info() });
       this.heartbeat = setInterval(() => {
-        if (!route || Date.now() - lastActivity > 75_000) socket.terminate();
+        if (Date.now() - lastActivity > this.idleTimeoutMs) socket.terminate();
         else socket.ping();
-      }, 25_000);
+      }, this.heartbeatMs);
     });
     socket.on("pong", () => { lastActivity = Date.now(); });
     socket.on("ping", () => { lastActivity = Date.now(); });

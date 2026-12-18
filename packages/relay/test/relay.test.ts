@@ -527,12 +527,12 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.36" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.37" });
 
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.36", versionCode: 36, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.37", versionCode: 37, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
@@ -728,6 +728,14 @@ describe("relay API and tunnel", () => {
     expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: friend.user.id }, owner.accessToken)).status).toBe(200);
     expect((await env.api(`/v1/rooms/${roomId}/join`, "POST", {}, friendLogin.accessToken)).status).toBe(200);
 
+    // Friend's host is not usable in the team until its owner explicitly enables it.
+    const unconsentedTeam = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", members: [{ kind: "agent", hostId: friendHost.hostId, agentId: "codex" }],
+    }, owner.accessToken);
+    expect(unconsentedTeam.status).toBe(403);
+    expect((await env.api(`/v1/rooms/${roomId}/hosts/${friendHost.hostId}/enable`, "POST", {}, owner.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${roomId}/hosts/${friendHost.hostId}/enable`, "POST", {}, friendLogin.accessToken)).status).toBe(200);
+
     const catalogRes = await env.api(`/v1/rooms/${roomId}/catalog`, "GET", undefined, owner.accessToken);
     expect(catalogRes.status).toBe(200);
     const catalog = (await body<{ catalog: any }>(catalogRes)).catalog;
@@ -825,7 +833,7 @@ describe("relay API and tunnel", () => {
 
 
   it("runs a room task through the leader engine: subtasks, retry, knowledge and task.done summary", async () => {
-    const env = await setup();
+    const env = await setup({ leaderRetryBaseDelayMs: 50 });
     const owner = await env.register();
     const roomHost = await env.pair(owner.accessToken);
     const workerHost = await env.pair(owner.accessToken);
@@ -902,6 +910,7 @@ describe("relay API and tunnel", () => {
 
     const created = await env.api("/v1/rooms", "POST", { name: "Leader room", projectPath: "/work/project", hostIds: [roomHost.hostId] }, owner.accessToken);
     const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+    expect((await env.api(`/v1/rooms/${roomId}/hosts/${workerHost.hostId}/enable`, "POST", {}, owner.accessToken)).status).toBe(200);
     const teamRes = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
       mode: "manual", leader: `agent:${roomHost.hostId}:zcode`,
       members: [
@@ -1086,4 +1095,194 @@ describe("relay API and tunnel", () => {
     expect(String(parent.summary)).toContain("ошибок: 1");
     expect(roomState.knowledge.some(entry => entry.filename === `${createdTask.taskId}-summary.md`)).toBe(true);
   }, 15_000);
+  it("invites users by email, lists incoming invitations and exposes agents routes", async () => {
+    const env = await setup({ leaderRetryBaseDelayMs: 20 });
+    const owner = await env.register();
+    const ownerHost = await env.pair(owner.accessToken);
+    const agentList = [{ id: "zcode", name: "ZCode", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true }];
+    await fakeHost(env, ownerHost, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      if (frame.cmd === "rooms.agents.list") send({ type: "cmd.result", id: frame.id, ok: true, payload: { agents: [{ id: "zcode", harness: "ZCode" }] } });
+      else if (frame.cmd === "rooms.agents.sync") send({ type: "cmd.result", id: frame.id, ok: true, payload: { agents: [] } });
+    }, agentList);
+    const friendRes = await env.api("/v1/admin/users", "POST", { email: "invited@example.com", displayName: "Invited" }, owner.accessToken);
+    expect(friendRes.status).toBe(201);
+    const friend = await body<{ user: { id: string; email: string }; password: string }>(friendRes);
+    const friendLogin = await body<AuthResponse>(await env.api("/v1/auth/login", "POST", { email: friend.user.email, password: friend.password }));
+    const created = await env.api("/v1/rooms", "POST", { name: "Invite room", projectPath: "/work", hostId: ownerHost.hostId }, owner.accessToken);
+    const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+
+    expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: "nobody@example.com" }, owner.accessToken)).status).toBe(404);
+    expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: "invited@example.com" }, owner.accessToken)).status).toBe(200);
+    const invRes = await env.api("/v1/rooms/invitations", "GET", undefined, friendLogin.accessToken);
+    expect(invRes.status).toBe(200);
+    const invitations = (await body<{ invitations: Array<Record<string, unknown>> }>(invRes)).invitations;
+    expect(invitations).toHaveLength(1);
+    expect(invitations[0]).toMatchObject({ roomId, roomName: "Invite room", projectPath: "/work", invitedByName: "Owner" });
+    expect((await env.api(`/v1/rooms/${roomId}/join`, "POST", {}, friendLogin.accessToken)).status).toBe(200);
+    expect((await body<{ invitations: unknown[] }>(await env.api("/v1/rooms/invitations", "GET", undefined, friendLogin.accessToken))).invitations).toHaveLength(0);
+
+    const listed = await env.api(`/v1/rooms/${roomId}/agents`, "GET", undefined, owner.accessToken);
+    expect(listed.status).toBe(200);
+    expect(await body<{ agents: unknown[] }>(listed)).toMatchObject({ agents: [{ id: "zcode" }] });
+    const synced = await env.api(`/v1/rooms/${roomId}/agents/sync`, "POST", {}, owner.accessToken);
+    expect(synced.status).toBe(200);
+    expect(await body<{ agents: unknown[] }>(synced)).toEqual({ agents: [] });
+  });
+
+  it("restricts task auto-start and dispatch to room admins, limits subtasks and notifies host owners", async () => {
+    const notify = vi.fn();
+    const env = await setup({ notifier: { notify } as unknown as Notifier, leaderRetryBaseDelayMs: 10 });
+    const owner = await env.register();
+    const roomHost = await env.pair(owner.accessToken);
+    const friendRes = await env.api("/v1/admin/users", "POST", { email: "member@example.com", displayName: "Member" }, owner.accessToken);
+    const friend = await body<{ user: { id: string; email: string }; password: string }>(friendRes);
+    const friendLogin = await body<AuthResponse>(await env.api("/v1/auth/login", "POST", { email: friend.user.email, password: friend.password }));
+    const friendHost = await env.pair(friendLogin.accessToken);
+    const zcodeAgent = { id: "zcode", name: "ZCode", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true };
+    const roomState = { tasks: new Map<string, Record<string, unknown>>(), knowledge: [] as Array<Record<string, unknown>> };
+    let nextTask = 1;
+    const handleHost = (frame: any, send: any) => {
+      if (frame.type !== "cmd") return;
+      const payload = frame.payload ?? {};
+      const taskId = typeof payload.taskId === "string" ? payload.taskId : "";
+      let result: Record<string, unknown> = {};
+      if (frame.cmd === "task.create") {
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: "exec-" + nextTask++ } });
+        return;
+      }
+      if (frame.cmd === "rooms.tasks.create") {
+        const id = "rtask-" + String(nextTask++).padStart(6, "0");
+        roomState.tasks.set(id, { id, title: payload.title, parentId: payload.parentId ?? null, status: "open" });
+        result = { taskId: id, title: payload.title };
+      } else if (frame.cmd === "rooms.tasks.claim") {
+        const task = roomState.tasks.get(taskId);
+        if (task) task.status = "in_progress";
+        result = { ok: Boolean(task), taskId };
+      } else if (frame.cmd === "rooms.tasks.get") {
+        result = roomState.tasks.get(taskId) ?? {};
+      } else if (frame.cmd === "rooms.tasks.finish") {
+        const task = roomState.tasks.get(taskId);
+        if (task) Object.assign(task, { status: payload.outcome === "done" ? "done" : "error", outcome: payload.outcome, summary: payload.summary });
+        result = { ok: Boolean(task), taskId };
+      } else if (frame.cmd === "rooms.knowledge.publish") {
+        roomState.knowledge.push(payload);
+        result = { file: payload.filename };
+      }
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: result });
+    };
+    await fakeHost(env, roomHost, handleHost, [zcodeAgent]);
+    await fakeHost(env, friendHost, handleHost, [zcodeAgent]);
+    const created = await env.api("/v1/rooms", "POST", { name: "Security room", projectPath: "/work", hostId: roomHost.hostId }, owner.accessToken);
+    const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+    expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: friend.user.id }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${roomId}/join`, "POST", {}, friendLogin.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${roomId}/hosts/${friendHost.hostId}/enable`, "POST", {}, friendLogin.accessToken)).status).toBe(200);
+    const friendActor = `agent:${friendHost.hostId}:zcode`;
+    expect((await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", leader: friendActor, members: [{ kind: "agent", hostId: friendHost.hostId, agentId: "zcode" }],
+    }, owner.accessToken)).status).toBe(200);
+
+    // A member may create a manual task but cannot auto-start it or call dispatch.
+    expect((await env.api(`/v1/rooms/${roomId}/tasks`, "POST", { title: "Manual" }, friendLogin.accessToken)).status).toBe(403);
+    const manual = await env.api(`/v1/rooms/${roomId}/tasks`, "POST", { title: "Manual", dispatch: false }, friendLogin.accessToken);
+    expect(manual.status).toBe(201);
+    const manualId = (await body<{ taskId: string }>(manual)).taskId;
+    expect((await env.api(`/v1/rooms/${roomId}/tasks/${manualId}/dispatch`, "POST", {}, friendLogin.accessToken)).status).toBe(403);
+
+    // 33 subtasks exceed the leader limit and return 400.
+    const tooMany = await env.api(`/v1/rooms/${roomId}/tasks`, "POST", {
+      title: "Too many", subtasks: Array.from({ length: 33 }, (_, index) => `Шаг ${index + 1}`),
+    }, owner.accessToken);
+    expect(tooMany.status).toBe(400);
+    expect(await tooMany.text()).toContain("Слишком много подзадач");
+
+    // The owner starts a task on the friend's host -> the host owner is notified.
+    notify.mockClear();
+    const started = await env.api(`/v1/rooms/${roomId}/tasks/${manualId}/dispatch`, "POST", { subtasks: [{ title: "Собрать" }] }, owner.accessToken);
+    expect(started.status).toBe(200);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toMatchObject({ kind: "task", hostName: "Test Mac" });
+    expect(String(notify.mock.calls[0][0].body)).toContain("Owner");
+    expect(String(notify.mock.calls[0][0].body)).toContain("Собрать");
+  });
+
+  it("completes a persisted leader subtask after relay restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agentdeck-relay-restart-"));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    let first = await createRelayServer({ port: 0, dataDir: dir, leaderRetryBaseDelayMs: 20 });
+    const second: import("../src/server.ts").RelayServer[] = [];
+    cleanup.push(async () => { await first.close().catch(() => undefined); for (const relay of second) await relay.close().catch(() => undefined); });
+    const api = (base: string, path: string, method = "GET", data?: unknown, token?: string) =>
+      fetch(base + path, {
+        method, body: data === undefined ? undefined : JSON.stringify(data),
+        headers: { ...(data === undefined ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: "Bearer " + token } : {}) },
+      });
+    const auth = await body<AuthResponse>(await api(first.url, "/v1/auth/register", "POST", loginData));
+    const ownerToken = auth.accessToken;
+    const codeRes = await body<PairingCode>(await api(first.url, "/v1/pairing/codes", "POST", undefined, ownerToken));
+    const paired = await body<PairingClaimResponse>(await api(first.url, "/v1/pairing/claim", "POST", { code: codeRes.code, host: meta }));
+    const zcodeAgent = { id: "zcode", name: "ZCode", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true };
+    const asRecord = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+    const roomState = { tasks: new Map<string, Record<string, unknown>>(), knowledge: [] as Array<Record<string, unknown>> };
+    let execSeq = 0;
+    const handler = (frame: TunnelFrame, send: (frame: TunnelFrame) => void) => {
+      if (frame.type !== "cmd") return;
+      const payload = asRecord(frame.payload);
+      const taskId = typeof payload.taskId === "string" ? payload.taskId : "";
+      let result: Record<string, unknown> = {};
+      if (frame.cmd === "task.create") {
+        execSeq += 1;
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: "exec-restart-" + execSeq } });
+        return;
+      }
+      if (frame.cmd === "rooms.tasks.create") {
+        const id = "rtask-00000" + (roomState.tasks.size + 1);
+        roomState.tasks.set(id, { id, title: String(payload.title ?? ""), parentId: payload.parentId ?? null, status: "open", attempts: 0 });
+        result = { taskId: id, title: payload.title };
+      } else if (frame.cmd === "rooms.tasks.claim") {
+        const task = roomState.tasks.get(taskId);
+        if (task) Object.assign(task, { status: "in_progress", attempts: Number(task.attempts ?? 0) + 1 });
+        result = { ok: Boolean(task), taskId };
+      } else if (frame.cmd === "rooms.tasks.get") {
+        result = roomState.tasks.get(taskId) ?? {};
+      } else if (frame.cmd === "rooms.tasks.finish") {
+        const task = roomState.tasks.get(taskId);
+        if (task) Object.assign(task, { status: payload.outcome === "done" ? "done" : "error", outcome: payload.outcome, artifact: payload.artifact ?? null, summary: payload.summary ?? null });
+        result = { ok: Boolean(task), taskId };
+      } else if (frame.cmd === "rooms.knowledge.publish") {
+        roomState.knowledge.push(payload);
+        result = { file: payload.filename };
+      }
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: result });
+    };
+    const env1 = { relay: first } as Setup;
+    await fakeHost(env1, paired, handler, [zcodeAgent]);
+    const room = await body<{ room: { id: string } }>(await api(first.url, "/v1/rooms", "POST", { name: "Restart room", projectPath: "/work", hostId: paired.hostId }, ownerToken));
+    const roomId = room.room.id;
+    const team = await api(first.url, `/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", leader: `agent:${paired.hostId}:zcode`,
+      members: [{ kind: "agent", hostId: paired.hostId, agentId: "zcode" }],
+    }, ownerToken);
+    expect(team.status).toBe(200);
+    const startedRes = await api(first.url, `/v1/rooms/${roomId}/tasks`, "POST", {
+      title: "Пережить рестарт", subtasks: [{ title: "Шаг после рестарта" }],
+    }, ownerToken);
+    expect(startedRes.status).toBe(201);
+    const started = await body<{ taskId: string; leader?: { started: boolean } }>(startedRes);
+    expect(started.leader?.started).toBe(true);
+    const subtask = [...roomState.tasks.values()].find(task => task.parentId === started.taskId)!;
+    expect(subtask.status).toBe("in_progress");
+    await first.close();
+    const relay2 = await createRelayServer({ port: 0, dataDir: dir, leaderRetryBaseDelayMs: 20 });
+    second.push(relay2);
+    const env2 = { relay: relay2 } as Setup;
+    const host2 = await fakeHost(env2, paired, handler, [zcodeAgent]);
+    host2.send({ type: "event", topic: "task.output", payload: { taskId: "exec-restart-1", stream: "stdout", data: Buffer.from("готово после рестарта").toString("base64") } });
+    host2.send({ type: "event", topic: "task.status", payload: { taskId: "exec-restart-1", status: "done", exitCode: 0 } });
+    await vi.waitFor(() => expect(roomState.tasks.get(subtask.id as string)?.status).toBe("done"), { timeout: 5_000 });
+    await vi.waitFor(() => expect(roomState.tasks.get(started.taskId)?.status).toBe("done"), { timeout: 5_000 });
+    expect(roomState.knowledge.some(entry => String(entry.filename).includes("summary"))).toBe(true);
+  }, 20_000);
+
 });

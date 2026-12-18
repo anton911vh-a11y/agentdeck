@@ -17,7 +17,7 @@ import {
 } from "./http.ts";
 import { Notifier } from "./notify.ts";
 import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
-import { digest, equal, expires, isLive, Store, type Host } from "./store.ts";
+import { digest, equal, expires, isLive, Store, type Host, type StoredLeaderRun } from "./store.ts";
 import { LeaderEngine, type LeaderStartResult, type LeaderTaskSpec } from "./leader.ts";
 import { Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
@@ -37,15 +37,17 @@ export interface RelayOptions {
   allowPublicApk?: boolean;
   /** Proxy peer IPs/CIDRs allowed to supply X-AgentDeck-Client-IP when TRUST_PROXY=true. */
   trustedProxies?: string[];
+  /** Override leader retry backoff base for tests. */
+  leaderRetryBaseDelayMs?: number;
   logger?: ((message: string) => void) | { info?(message: string): void; error?(message: string): void };
 }
 
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.36";
+const APP_VERSION = process.env.APP_VERSION || "0.0.37";
 const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
-const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 36;
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 37;
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -215,6 +217,8 @@ export async function createRelayServer(options: RelayOptions) {
     room: roomId => store.snapshot.rooms.find(room => room.id === roomId),
     hosts: () => store.snapshot.hosts.map(host => ({
       id: host.id,
+      name: host.name,
+      ownerId: host.ownerId,
       online: Boolean(tunnels.get(host.id)?.online),
       agents: host.agents,
     })),
@@ -232,6 +236,28 @@ export async function createRelayServer(options: RelayOptions) {
     },
     taskStatus: (_hostId, taskId) => tasks.get(taskId)?.status,
     taskOutput: (hostId, taskId) => tasks.output(hostId, taskId),
+    loadRuns: () => store.snapshot.leaderRuns,
+    saveRuns: runs => {
+      try {
+        store.update(data => { data.leaderRuns = runs as StoredLeaderRun[]; });
+      } catch (error) {
+        log(`Leader state persist failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    },
+    notifyHostOwner: input => {
+      const host = store.snapshot.hosts.find(row => row.id === input.hostId);
+      if (host && host.ownerId !== input.ownerId) return;
+      const room = store.snapshot.rooms.find(row => row.id === input.roomId);
+      const actor = store.snapshot.users.find(user => user.id === input.requestedBy);
+      const who = actor?.displayName || actor?.email || "Участник комнаты";
+      notifier.notify({
+        hostName: host?.name ?? input.hostName ?? input.hostId,
+        kind: "task",
+        title: `Запущена задача в комнате «${room?.name ?? input.roomId}»`,
+        body: `${who} запустил задачу «${input.subtaskTitle || input.taskTitle}» на вашем компьютере`,
+      });
+    },
+    retryBaseDelayMs: options.leaderRetryBaseDelayMs,
     log: (message, error) => log(message, error),
   });
   tasks.onFinished = (hostId, taskId, status) => {
@@ -697,6 +723,9 @@ export async function createRelayServer(options: RelayOptions) {
     if (pathname === "/v1/rooms" && method === "POST") {
       return json(res, 201, { room: rooms.create(user.id, await readBody(req), user.displayName, user.email) });
     }
+    if (pathname === "/v1/rooms/invitations" && method === "GET") {
+      return json(res, 200, { invitations: rooms.invitations(user.id) });
+    }
     const roomPath = /^\/v1\/rooms\/([^/]+)(?:\/(.*))?$/.exec(pathname);
     if (roomPath) {
       const roomId = decodeURIComponent(roomPath[1]);
@@ -709,6 +738,29 @@ export async function createRelayServer(options: RelayOptions) {
       }
       if (suffix === "join" && method === "POST") {
         return json(res, 200, { room: rooms.join(roomId, user.id, user.displayName, user.email) });
+      }
+      const hostConsentPath = /^hosts\/([^/]+)\/enable$/.exec(suffix);
+      if (hostConsentPath && method === "POST") {
+        rooms.enableHost(roomId, user.id, decodeURIComponent(hostConsentPath[1]));
+        return json(res, 200, { ok: true, room: rooms.get(roomId, user.id) });
+      }
+      if (suffix === "agents" && method === "GET") {
+        const { roomCommand } = roomService(roomId);
+        return json(res, 200, await roomCommand("rooms.agents.list", {}));
+      }
+      if (suffix === "agents/sync" && method === "POST") {
+        const { room, roomCommand } = roomService(roomId);
+        const roomHost = store.snapshot.hosts.find(row => row.id === room.hostId);
+        const agents = (roomHost?.agents ?? []).map(agent => ({
+          id: agent.id, name: agent.name, kind: agent.kind,
+          capabilities: [
+            ...(agent.capabilities?.acp ? ["acp"] : []),
+            ...(agent.capabilities?.webUi ? ["webui"] : []),
+            ...(agent.capabilities?.exec ? ["exec"] : []),
+            ...(agent.capabilities?.chat ? ["chat"] : []),
+          ],
+        }));
+        return json(res, 200, await roomCommand("rooms.agents.sync", { roomId: room.id, agents }));
       }
       if (suffix === "leave" && method === "POST") { rooms.leave(roomId, user.id); return json(res, 204); }
       if (suffix === "members" && method === "POST") {
@@ -742,14 +794,16 @@ export async function createRelayServer(options: RelayOptions) {
       if (suffix === "tasks" && method === "POST") {
         const { room, roomCommand } = roomService(roomId);
         const body = await readBody(req);
+        if (body.dispatch !== false) rooms.assertCanDispatch(roomId, user.id);
         const created = asObject(await roomCommand("rooms.tasks.create", body));
         if (typeof created.taskId === "string" && created.taskId && body.dispatch !== false) {
           const input = leaderTaskInput(created, body);
           if (input) {
             try {
-              const result = await leader.start(room, input);
+              const result = await leader.start(room, { ...input, requestedBy: user.id });
               return json(res, 201, { ...created, leader: result });
             } catch (error) {
+              if (error instanceof ApiError) throw error;
               log(`Leader start failed: ${error instanceof Error ? error.message : String(error)}`, true);
             }
           }
@@ -767,12 +821,13 @@ export async function createRelayServer(options: RelayOptions) {
         const action = taskPath[2];
         const { room, roomCommand } = roomService(roomId);
         if (action === "dispatch" && method === "POST") {
+          rooms.assertCanDispatch(roomId, user.id);
           const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
           const task = asObject(await roomCommand("rooms.tasks.get", { taskId }));
           if (typeof task.id !== "string" || !task.id) throw notFound();
           const input = leaderTaskInput(task, body);
           if (!input) throw badRequest("Invalid task");
-          const result = await leader.start(room, input);
+          const result = await leader.start(room, { ...input, requestedBy: user.id });
           if (!result.started) {
             const message = result.reason === "no-executors"
               ? "В команде комнаты нет исполнителей, способных запускать задачи (exec)"

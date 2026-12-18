@@ -1,6 +1,6 @@
 import type {
   AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
-  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomTeam, RoomTeamActor, RoomTeamCatalog,
+  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomInvitationView, RoomTeam, RoomTeamActor, RoomTeamCatalog,
   TaskInfo, WorkspaceBrowseResult,
 } from "../shared.ts";
 
@@ -204,6 +204,7 @@ export interface State {
   hostsError: string;
 
   rooms: Room[];
+  roomInvitations: RoomInvitationView[];
   roomsLoading: boolean;
   roomsError: string;
   selectedRoomId: string;
@@ -279,6 +280,7 @@ export const S: State = {
   hostsError: "",
 
   rooms: [],
+  roomInvitations: [],
   roomsLoading: false,
   roomsError: "",
   selectedRoomId: "",

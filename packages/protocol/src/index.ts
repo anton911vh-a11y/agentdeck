@@ -348,6 +348,18 @@ export interface RoomInvitation {
   used: boolean;
 }
 
+/** Incoming room invitation shown to the invited user. */
+export interface RoomInvitationView {
+  roomId: string;
+  roomName: string;
+  projectPath: string;
+  ownerId: string;
+  invitedBy: string;
+  invitedByName?: string;
+  createdAt: IsoDate;
+  expiresAt: IsoDate;
+}
+
 export type RoomTeamActorKind = "user" | "host" | "agent";
 
 /** A team participant: a room user, one of their computers, or a single harness on such a computer. */
@@ -439,6 +451,8 @@ export interface Room {
   hostId: string;
   members: RoomMember[];
   invitations: RoomInvitation[];
+  /** Explicit consent of a computer owner to use their host in this room (hostId -> timestamp). */
+  hostConsents?: Record<string, IsoDate>;
   team: RoomTeam;
   createdAt: IsoDate;
 }

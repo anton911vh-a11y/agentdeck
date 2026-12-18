@@ -53,7 +53,7 @@ export function detectPlatform(
 }
 
 export const PLATFORM = detectPlatform();
-const VERSION = "0.0.36";
+const VERSION = "0.0.37";
 
 const usage = `agentdeck-host pair <CODE> --relay <URL> [--name <NAME>]
 agentdeck-host run

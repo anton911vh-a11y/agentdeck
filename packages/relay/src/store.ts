@@ -33,6 +33,28 @@ interface Pairing {
   expiresAt: string;
   used: boolean;
 }
+export interface StoredLeaderRun {
+  roomId: string;
+  parentTaskId: string;
+  parentTitle: string;
+  leaderId: string;
+  projectPath?: string;
+  finalized: boolean;
+  requestedBy?: string;
+  subtasks: Array<{
+    plan: {
+      title: string; prompt: string; assignee: string; hostId: string; agentId: string;
+      model?: string; maxAttempts: number;
+    };
+    roomTaskId?: string;
+    attempts: number;
+    status: "pending" | "running" | "done" | "error";
+    relayTaskId?: string;
+    artifact?: string;
+    summary?: string;
+  }>;
+}
+
 interface Data {
   version: 1;
   users: StoredUser[];
@@ -42,6 +64,7 @@ interface Data {
   uiTickets: [];
   tasks: TaskInfo[];
   rooms: Room[];
+  leaderRuns: StoredLeaderRun[];
 }
 
 export interface StoreOptions {
@@ -59,7 +82,7 @@ export const expires = (ms: number) => new Date(Date.now() + ms).toISOString();
 export const isLive = (date: string) => Date.parse(date) > Date.now();
 
 function freshData(): Data {
-  return { version: 1, users: [], sessions: [], hosts: [], pairingCodes: [], uiTickets: [], tasks: [], rooms: [] };
+  return { version: 1, users: [], sessions: [], hosts: [], pairingCodes: [], uiTickets: [], tasks: [], rooms: [], leaderRuns: [] };
 }
 
 function containsRooms(parsed: Partial<Data> | null): boolean {
@@ -82,6 +105,7 @@ function parseData(raw: string): Data {
     uiTickets: [],
     tasks: parsed.tasks,
     rooms: containsRooms(parsed) ? parsed.rooms! : [],
+    leaderRuns: parsed && Array.isArray((parsed as Partial<Data>).leaderRuns) ? (parsed as Partial<Data>).leaderRuns! : [],
   };
 }
 

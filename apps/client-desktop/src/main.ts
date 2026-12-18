@@ -1,6 +1,7 @@
 import {
   app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, safeStorage, shell,
 } from "electron";
+import { autoUpdater } from "electron-updater";
 import { mkdirSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -115,6 +116,18 @@ function createMainWindow(): void {
   mainWindow.once("ready-to-show", () => mainWindow?.show());
   mainWindow.on("closed", () => { mainWindow = null; });
   void mainWindow.loadFile(join(__dirname, "renderer", "index.html"));
+}
+
+function setupAutoUpdater(): void {
+  if (!app.isPackaged) return;
+  try {
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.on("error", () => {});
+    void autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+  } catch {
+    // Auto-update is best-effort; the app remains usable without it.
+  }
 }
 
 function setupMenu(): void {
@@ -286,6 +299,9 @@ function registerIpc(): void {
   ipcMain.handle("tasks:stopStream", () => { client.stopTaskStream(); });
 
   ipcMain.handle("rooms:list", () => client.listRooms());
+  ipcMain.handle("rooms:invitations", () => client.listRoomInvitations());
+  ipcMain.handle("rooms:enableHost", (_event, roomId: unknown, hostId: unknown) =>
+    client.enableRoomHost(String(roomId ?? ""), String(hostId ?? "")));
   ipcMain.handle("rooms:create", (_event, input: unknown) => {
     const value = input && typeof input === "object" ? input as { name?: unknown; projectPath?: unknown; hostIds?: unknown } : {};
     return client.createRoom({
@@ -366,6 +382,7 @@ if (!gotLock) {
     setupMenu();
     registerIpc();
     createMainWindow();
+    setupAutoUpdater();
   });
 
   app.on("activate", () => {

@@ -175,6 +175,17 @@ export interface RoomTeam {
   autoFallback?: boolean;
 }
 
+export interface RoomInvitationView {
+  roomId: string;
+  roomName: string;
+  projectPath: string;
+  ownerId: string;
+  invitedBy: string;
+  invitedByName?: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -183,6 +194,7 @@ export interface Room {
   hostId: string;
   members: RoomMember[];
   invitations?: unknown[];
+  hostConsents?: Record<string, string>;
   team: RoomTeam;
   createdAt: string;
 }
@@ -334,6 +346,8 @@ export interface DesktopBridge {
   stopTaskStream(): Promise<void>;
 
   listRooms(): Promise<Room[]>;
+  listRoomInvitations(): Promise<RoomInvitationView[]>;
+  enableRoomHost(roomId: string, hostId: string): Promise<Room>;
   createRoom(room: { name: string; projectPath: string; hostIds?: string[] }): Promise<Room>;
   getRoom(roomId: string): Promise<Room>;
   renameRoom(roomId: string, name: string): Promise<Room>;

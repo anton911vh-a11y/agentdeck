@@ -10,7 +10,7 @@ export interface NotifyEvent {
   hostName: string;
   title: string;
   body?: string;
-  kind: "done" | "error" | "permission";
+  kind: "done" | "error" | "permission" | "task";
 }
 
 export class Notifier {
@@ -43,7 +43,7 @@ export class Notifier {
 
   notify(event: NotifyEvent): void {
     if (!this.enabled || !this.allow()) return;
-    const prefix = event.kind === "permission" ? "⚠️" : event.kind === "error" ? "❌" : "✅";
+    const prefix = event.kind === "permission" ? "⚠️" : event.kind === "error" ? "❌" : event.kind === "task" ? "▶️" : "✅";
     const text = [
       `${prefix} [${event.hostName}] ${event.title}`,
       event.body?.trim(),

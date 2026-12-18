@@ -165,6 +165,10 @@ class ChatCatalogTest {
         assertEquals(listOf("0.0.30", "0.0.24"), list.map { it.version })
         assertTrue("prerelease skipped for stable channel", parseGitHubReleases("[{\"tag_name\":\"v0.0.30\",\"prerelease\":true,\"assets\":[]}]", allowPrerelease = false).isEmpty())
 
+        assertTrue(needsUnknownSourcesPermission(26, false))
+        assertFalse(needsUnknownSourcesPermission(25, false))
+        assertFalse(needsUnknownSourcesPermission(33, true))
+
         val srv = parseServerVersion(parseJson("""{"appVersion":"0.0.7","apkUrl":"/download/agentdeck.apk","apkSize":999}""")!!, "https://relay.example.com:8444")!!
         assertEquals("0.0.7", srv.version)
         assertEquals("https://relay.example.com:8444/download/agentdeck.apk", srv.downloadUrl)

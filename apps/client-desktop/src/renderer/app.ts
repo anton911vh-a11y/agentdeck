@@ -306,6 +306,12 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "room-space-refresh":
       await Rooms.refreshRoomSpace(dataset.room || "");
       break;
+    case "room-invitation-join":
+      await Rooms.joinInvitation(dataset.room || "");
+      break;
+    case "room-enable-host":
+      await Rooms.enableRoomHost(dataset.room || "", dataset.host || "");
+      break;
     case "room-invite":
       Rooms.openInviteModal(dataset.room || "");
       break;

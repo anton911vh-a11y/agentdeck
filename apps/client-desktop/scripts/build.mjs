@@ -15,7 +15,7 @@ await build({
   platform: "node",
   format: "cjs",
   target: "node22",
-  external: ["electron", "bufferutil", "utf-8-validate"],
+  external: ["electron", "electron-updater", "bufferutil", "utf-8-validate"],
   logLevel: "info",
 });
 

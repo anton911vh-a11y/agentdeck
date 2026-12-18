@@ -2,11 +2,13 @@ import {
   harnessModelCatalog,
   type AgentInfo, type Room, type RoomTeam, type RoomTeamActor,
 } from "../../protocol/src/index.ts";
-import { asObject } from "./http.ts";
+import { asObject, badRequest } from "./http.ts";
 
 /** Minimal host projection the leader engine needs to pick an executor. */
 export interface LeaderHostInfo {
   id: string;
+  name?: string;
+  ownerId?: string;
   online: boolean;
   agents: AgentInfo[];
 }
@@ -35,6 +37,8 @@ export interface LeaderTaskSpec {
   subtasks?: unknown;
   maxAttempts?: number;
   assignee?: string;
+  /** Room user who initiated the task (used to notify the host owner about remote launches). */
+  requestedBy?: string;
 }
 
 export interface LeaderSubtaskPlan {
@@ -57,6 +61,17 @@ export interface LeaderEngineDeps {
   taskStatus?(hostId: string, taskId: string): string | undefined;
   /** Decoded stdout/stderr of a task. */
   taskOutput?(hostId: string, taskId: string): string;
+  /** Persisted unfinished leader runs (restored after a relay restart). */
+  loadRuns?(): unknown[];
+  saveRuns?(runs: unknown[]): void;
+  /** Called when a task is launched on a host owned by another room participant. */
+  notifyHostOwner?(input: {
+    hostId: string; ownerId: string; hostName?: string; roomId: string;
+    parentTaskId: string; taskTitle: string; subtaskTitle: string;
+    subtaskTaskId?: string; requestedBy: string;
+  }): void;
+  /** Base delay for exponential retry backoff (default 1000 ms). */
+  retryBaseDelayMs?: number;
   log?(message: string, error?: boolean): void;
 }
 
@@ -85,11 +100,21 @@ interface LeaderRun {
   projectPath?: string;
   subtasks: LeaderSubtaskState[];
   finalized: boolean;
+  requestedBy?: string;
 }
 
 const ACTOR_AGENT = /^agent:([^:]+):(.+)$/;
 const MAX_KNOWLEDGE_OUTPUT = 64_000;
 const MAX_SUMMARY = 8_000;
+export const MAX_LEADER_SUBTASKS = 32;
+const MAX_RETRY_DELAY_MS = 30_000;
+
+/** Exponential delay before retrying a failed subtask: 1s, 2s, 4s... capped at 30s. */
+export function leaderRetryDelay(attempt: number, baseMs = 1_000): number {
+  const base = Number.isFinite(baseMs) && baseMs > 0 ? baseMs : 1_000;
+  const retriesDone = Math.max(0, Math.trunc(attempt) - 1);
+  return Math.min(MAX_RETRY_DELAY_MS, Math.round(base * 2 ** Math.min(retriesDone, 10)));
+}
 
 export function parseAgentActorId(value: string | undefined): { hostId: string; agentId: string } | undefined {
   const match = ACTOR_AGENT.exec(value ?? "");
@@ -300,9 +325,13 @@ export function planLeaderSubtasks(
     : undefined;
   const rawAttempts = typeof task.maxAttempts === "number" && Number.isFinite(task.maxAttempts) ? Math.trunc(task.maxAttempts) : 3;
   const maxAttempts = Math.max(1, Math.min(20, rawAttempts));
+  const steps = splitLeaderSteps(task);
+  if (steps.length > MAX_LEADER_SUBTASKS) {
+    throw badRequest(`Слишком много подзадач: максимум ${MAX_LEADER_SUBTASKS}, получено ${steps.length}`);
+  }
   const counts = new Map<string, number>();
   const plans: LeaderSubtaskPlan[] = [];
-  for (const step of splitLeaderSteps(task)) {
+  for (const step of steps) {
     const explicit = step.assignee
       ? eligible.find(executor => executor.id === step.assignee || executor.agentId === step.assignee || executor.label === step.assignee)
       : undefined;
@@ -355,7 +384,69 @@ export class LeaderEngine {
   private readonly runs = new Map<string, LeaderRun>();
   private readonly tasks = new Map<string, { run: LeaderRun; subtask: LeaderSubtaskState }>();
 
-  constructor(private readonly deps: LeaderEngineDeps) {}
+  constructor(private readonly deps: LeaderEngineDeps) {
+    this.restoreRuns();
+  }
+
+  private persist(): void {
+    try {
+      const runs = [...this.runs.values()].filter(run => !run.finalized).map(run => structuredClone(run));
+      this.deps.saveRuns?.(runs);
+    } catch (error) {
+      this.log(`Leader: не удалось сохранить состояние: ${errorText(error)}`, true);
+    }
+  }
+
+  private restoreRuns(): void {
+    const saved = this.deps.loadRuns?.();
+    if (!Array.isArray(saved)) return;
+    for (const value of saved) {
+      if (!value || typeof value !== "object") continue;
+      const run = value as LeaderRun;
+      if (typeof run.roomId !== "string" || typeof run.parentTaskId !== "string" ||
+          !Array.isArray(run.subtasks) || run.finalized) continue;
+      const runKey = `${run.roomId}:${run.parentTaskId}`;
+      this.runs.set(runKey, run);
+      for (const sub of run.subtasks) {
+        if (!sub?.plan || sub.status === "done" || sub.status === "error") continue;
+        if (sub.status === "running" && sub.relayTaskId) {
+          const status = this.deps.taskStatus?.(sub.plan.hostId, sub.relayTaskId);
+          if (status === "running") {
+            this.tasks.set(`${sub.plan.hostId}/${sub.relayTaskId}`, { run, subtask: sub });
+          } else {
+            void this.failRestoredSubtask(run, sub);
+          }
+          continue;
+        }
+        if (sub.status === "pending") {
+          void this.dispatch(run, sub)
+            .then(() => this.finalizeIfDone(run))
+            .catch(error => this.failRestoredSubtask(run, sub, errorText(error)));
+          continue;
+        }
+        void this.failRestoredSubtask(run, sub);
+      }
+    }
+  }
+
+  private async failRestoredSubtask(run: LeaderRun, sub: LeaderSubtaskState, detail?: string): Promise<void> {
+    const message = `relay перезапущен${detail ? `: ${detail}` : ""}`;
+    if (sub.status === "error") return;
+    sub.status = "error";
+    sub.summary = message;
+    this.persist();
+    if (sub.roomTaskId) {
+      try {
+        await this.deps.roomCommand(run.roomId, "rooms.tasks.finish", {
+          taskId: sub.roomTaskId, agentId: sub.plan.assignee, outcome: "error", summary: message,
+        });
+      } catch (error) {
+        this.log(`Leader: не удалось отметить подзадачу ${sub.roomTaskId} после перезапуска: ${errorText(error)}`, true);
+      }
+    }
+    this.persist();
+    await this.finalizeIfDone(run);
+  }
 
   private log(message: string, error = false): void {
     this.deps.log?.(message, error);
@@ -383,8 +474,10 @@ export class LeaderEngine {
       projectPath: room.projectPath,
       subtasks: plan.map(item => ({ plan: item, attempts: 0, status: "pending" })),
       finalized: false,
+      ...(task.requestedBy ? { requestedBy: task.requestedBy } : {}),
     };
     this.runs.set(runKey, run);
+    this.persist();
 
     // 1. Create a room subtask (assignee + model) for each planned step.
     for (const sub of run.subtasks) {
@@ -407,9 +500,11 @@ export class LeaderEngine {
         this.log(`Leader: ${sub.summary}`, true);
       }
     }
+    this.persist();
     if (!run.subtasks.some(sub => sub.roomTaskId)) {
       run.finalized = true;
       this.runs.delete(runKey);
+      this.persist();
       return { started: false, reason: "subtasks-not-created", parentTaskId };
     }
 
@@ -451,6 +546,22 @@ export class LeaderEngine {
       sub.relayTaskId = relayTaskId;
       sub.status = "running";
       this.tasks.set(`${sub.plan.hostId}/${relayTaskId}`, { run, subtask: sub });
+      this.persist();
+      if (run.requestedBy) {
+        const host = this.deps.hosts().find(row => row.id === sub.plan.hostId);
+        if (host?.ownerId && host.ownerId !== run.requestedBy) {
+          try {
+            this.deps.notifyHostOwner?.({
+              hostId: sub.plan.hostId, ownerId: host.ownerId, ...(host.name ? { hostName: host.name } : {}),
+              roomId: run.roomId, parentTaskId: run.parentTaskId, taskTitle: run.parentTitle,
+              subtaskTitle: sub.plan.title, ...(sub.roomTaskId ? { subtaskTaskId: sub.roomTaskId } : {}),
+              requestedBy: run.requestedBy,
+            });
+          } catch (error) {
+            this.log(`Leader: не удалось отправить уведомление владельцу ${host.id}: ${errorText(error)}`, true);
+          }
+        }
+      }
       // A very fast task may already have finished while `task.create` was in flight.
       const current = this.deps.taskStatus?.(sub.plan.hostId, relayTaskId);
       if (current && current !== "running") await this.onTaskFinished(sub.plan.hostId, relayTaskId, current);
@@ -463,7 +574,19 @@ export class LeaderEngine {
   private async retryOrFail(run: LeaderRun, sub: LeaderSubtaskState, message: string): Promise<void> {
     if (sub.attempts < sub.plan.maxAttempts) {
       sub.relayTaskId = undefined;
-      await this.dispatch(run, sub);
+      sub.status = "pending";
+      sub.summary = message;
+      this.persist();
+      const delay = leaderRetryDelay(sub.attempts, this.deps.retryBaseDelayMs);
+      const runKey = `${run.roomId}:${run.parentTaskId}`;
+      this.log(`Leader: повтор подзадачи ${sub.roomTaskId ?? sub.plan.title} через ${delay} мс (попытка ${sub.attempts + 1}/${sub.plan.maxAttempts})`);
+      const timer = setTimeout(() => {
+        if (this.runs.get(runKey) !== run || sub.status === "done" || sub.status === "error") return;
+        void this.dispatch(run, sub)
+          .then(() => this.finalizeIfDone(run))
+          .catch(error => this.failSubtask(run, sub, `Не удалось повторить задачу: ${errorText(error)}`));
+      }, delay);
+      timer.unref?.();
       return;
     }
     await this.failSubtask(run, sub, message);
@@ -552,6 +675,7 @@ export class LeaderEngine {
     sub.status = "done";
     if (artifact) sub.artifact = artifact;
     sub.summary = excerpt || "Готово";
+    this.persist();
   }
 
   private async finalizeIfDone(run: LeaderRun): Promise<void> {
@@ -607,5 +731,6 @@ export class LeaderEngine {
       this.log(`Leader: не удалось завершить задачу ${run.parentTaskId}: ${errorText(error)}`, true);
     }
     this.runs.delete(`${run.roomId}:${run.parentTaskId}`);
+    this.persist();
   }
 }

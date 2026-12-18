@@ -165,3 +165,37 @@ it("multiplexes hello, ping, commands, HTTP and WebSocket across a relay connect
     await Promise.all([stop(relayServer), stop(local)]);
   }
 });
+
+it("keeps a tunnel alive before hello-ok while frames keep arriving", async () => {
+  const relayServer = http.createServer();
+  const relay = new WebSocketServer({ server: relayServer, path: "/v1/tunnel" });
+  const relayPort = await start(relayServer);
+  const url = `http://127.0.0.1:${relayPort}`;
+  const config: HostConfig = {
+    hostId: "h-prehello", hostToken: "secret", hostName: "Prehello", version: "1.0.0",
+    relayUrl: url, pairedAt: "", agents: [], allowedWorkspaces: ["/example"],
+  };
+  const pingTimer = setInterval(() => {
+    for (const peer of relay.clients) {
+      if (peer.readyState === WebSocket.OPEN) peer.send(JSON.stringify({ type: "ping", t: Date.now() }));
+    }
+  }, 30);
+  let closed = false;
+  relay.on("connection", peer => { peer.on("close", () => { closed = true; }); });
+  const tunnel = new Tunnel(config, {
+    info: () => ({ name: "Prehello", platform: "darwin-arm64", version: "1.0.0", allowedWorkspaces: config.allowedWorkspaces, agents: [] }),
+    state: () => {}, disconnect: () => {}, frame: () => {},
+  }, undefined, { heartbeatMs: 20, idleTimeoutMs: 80 });
+  try {
+    tunnel.start();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    expect(closed).toBe(false);
+    expect(relay.clients.size).toBe(1);
+  } finally {
+    clearInterval(pingTimer);
+    tunnel.stop();
+    for (const peer of relay.clients) peer.terminate();
+    relay.close();
+    await stop(relayServer);
+  }
+});
