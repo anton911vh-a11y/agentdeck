@@ -527,12 +527,12 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.30" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.31" });
 
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.30", versionCode: 30, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.31", versionCode: 31, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
@@ -822,4 +822,262 @@ describe("relay API and tunnel", () => {
     expect(disk.rooms.some(room => room.id === friendRoom.id)).toBe(false);
     expect(disk.rooms.some(room => room.id === adminRoom.id)).toBe(true);
   });
+
+
+  it("runs a room task through the leader engine: subtasks, retry, knowledge and task.done summary", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const roomHost = await env.pair(owner.accessToken);
+    const workerHost = await env.pair(owner.accessToken);
+    const zcodeAgent = { id: "zcode", name: "ZCode", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true };
+    const claudeAgent = { id: "claude", name: "Claude", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true };
+    const dshAgent = { id: "dsh", name: "DeepSeek Harness", kind: "acp", capabilities: { acp: true, chat: true }, status: "stopped", builtin: true };
+    const asRecord = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+
+    const roomState = {
+      tasks: new Map<string, Record<string, unknown>>(),
+      knowledge: [] as Array<Record<string, unknown>>,
+    };
+    let nextRoomTask = 1;
+    const handleRoomCommand = (frame: Extract<TunnelFrame, { type: "cmd" }>, send: (frame: TunnelFrame) => void) => {
+      const payload = asRecord(frame.payload);
+      const cmd = frame.cmd;
+      const taskId = typeof payload.taskId === "string" ? payload.taskId : "";
+      let result: Record<string, unknown> = {};
+      if (cmd === "rooms.tasks.create") {
+        const id = "rtask-" + String(nextRoomTask++).padStart(6, "0");
+        const task = {
+          id, title: String(payload.title ?? ""), prompt: payload.prompt, assignee: payload.assignee ?? null,
+          model: payload.model ?? null, parentId: payload.parentId ?? null, status: "open", attempts: 0,
+          maxAttempts: payload.maxAttempts ?? 3, dependsOn: [],
+        };
+        roomState.tasks.set(id, task);
+        result = { taskId: id, title: task.title };
+      } else if (cmd === "rooms.tasks.claim") {
+        const task = roomState.tasks.get(taskId);
+        if (task) Object.assign(task, { status: "in_progress", assignee: payload.agentId, attempts: Number(task.attempts ?? 0) + 1 });
+        result = { ok: Boolean(task), taskId };
+      } else if (cmd === "rooms.tasks.finish") {
+        const task = roomState.tasks.get(taskId);
+        if (task) Object.assign(task, { status: payload.outcome === "done" ? "done" : "error", outcome: payload.outcome, artifact: payload.artifact ?? null, summary: payload.summary ?? null });
+        result = { ok: Boolean(task), taskId };
+      } else if (cmd === "rooms.tasks.get") {
+        result = roomState.tasks.get(taskId) ?? {};
+      } else if (cmd === "rooms.tasks.list") {
+        result = { tasks: [...roomState.tasks.values()] };
+      } else if (cmd === "rooms.knowledge.publish") {
+        roomState.knowledge.push({ filename: payload.filename, content: payload.content, source: payload.source });
+        result = { file: payload.filename, source: payload.source };
+      } else if (cmd === "rooms.knowledge.list") {
+        result = { entries: roomState.knowledge };
+      }
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: result });
+    };
+    const workerTasks = new Map<string, { agentId: string; prompt: string }>();
+    const workerHostById = new Map<string, string>();
+    let nextWorkerTask = 1;
+    const handleWorkerCommand = (hostId: string, frame: Extract<TunnelFrame, { type: "cmd" }>, send: (frame: TunnelFrame) => void) => {
+      if (frame.cmd !== "task.create") return;
+      const payload = asRecord(frame.payload);
+      const id = "wtask-" + nextWorkerTask++;
+      workerTasks.set(id, { agentId: String(payload.agentId), prompt: String(payload.prompt) });
+      workerHostById.set(id, hostId);
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: id } });
+    };
+    const roomFake = await fakeHost(env, roomHost, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      if (frame.cmd === "task.create") handleWorkerCommand(roomHost.hostId, frame, send);
+      else if (typeof frame.cmd === "string" && frame.cmd.startsWith("rooms.")) handleRoomCommand(frame, send);
+    }, [zcodeAgent, claudeAgent, dshAgent]);
+    const worker = await fakeHost(env, workerHost, (frame, send) => {
+      if (frame.type === "cmd") handleWorkerCommand(workerHost.hostId, frame, send);
+    }, [zcodeAgent, claudeAgent]);
+    const finishWorkerTask = (id: string, status: "done" | "error", output?: string) => {
+      const fake = workerHostById.get(id) === roomHost.hostId ? roomFake : worker;
+      if (output) {
+        fake.send({ type: "event", topic: "task.output", payload: { taskId: id, stream: "stdout", data: Buffer.from(output).toString("base64") } });
+      }
+      fake.send({ type: "event", topic: "task.status", payload: { taskId: id, status, exitCode: status === "done" ? 0 : 1 } });
+    };
+
+    const created = await env.api("/v1/rooms", "POST", { name: "Leader room", projectPath: "/work/project", hostIds: [roomHost.hostId] }, owner.accessToken);
+    const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+    const teamRes = await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", leader: `agent:${roomHost.hostId}:zcode`,
+      members: [
+        { kind: "agent", hostId: roomHost.hostId, agentId: "zcode" },
+        { kind: "agent", hostId: workerHost.hostId, agentId: "claude" },
+        { kind: "agent", hostId: roomHost.hostId, agentId: "dsh" },
+      ],
+    }, owner.accessToken);
+    expect(teamRes.status).toBe(200);
+
+    const taskRes = await env.api(`/v1/rooms/${roomId}/tasks`, "POST", {
+      title: "Починить сборку",
+      subtasks: ["Собрать APK", "Проверить отчёт"],
+      maxAttempts: 2,
+    }, owner.accessToken);
+    expect(taskRes.status).toBe(201);
+    const createdTask = await body<{ taskId: string; leader?: { started: boolean; subtasks?: Array<Record<string, unknown>> } }>(taskRes);
+    expect(createdTask.leader?.started).toBe(true);
+    expect(createdTask.leader?.subtasks).toHaveLength(2);
+    const parent = roomState.tasks.get(createdTask.taskId)!;
+    expect(parent.title).toBe("Починить сборку");
+    expect(roomState.tasks.get(createdTask.taskId)).toMatchObject({ status: "open" });
+
+    const subtasks = [...roomState.tasks.values()].filter(task => task.parentId === createdTask.taskId);
+    expect(subtasks).toHaveLength(2);
+    expect(subtasks[0]).toMatchObject({
+      title: "Собрать APK", assignee: `agent:${roomHost.hostId}:zcode`, model: "GLM-5.3-Flash", maxAttempts: 2, status: "in_progress", attempts: 1,
+    });
+    expect(subtasks[1]).toMatchObject({
+      title: "Проверить отчёт", assignee: `agent:${workerHost.hostId}:claude`, model: "claude-sonnet-4.6", status: "in_progress", attempts: 1,
+    });
+    // ACP harness is never started via task.create; only exec-capable team actors get subtasks.
+    expect(subtasks.some(task => task.assignee === `agent:${roomHost.hostId}:dsh`)).toBe(false);
+    const firstWorkerTasks = [...workerTasks.entries()];
+    expect(firstWorkerTasks).toHaveLength(2);
+    const taskFor = (agentId: string) => firstWorkerTasks.find(([, task]) => task.agentId === agentId)!;
+    const zcodeTask = taskFor("zcode");
+    expect(zcodeTask[1].prompt).toContain("Общая задача: Починить сборку");
+    const claudeTask = taskFor("claude");
+
+    // First attempt of "Проверить отчёт" fails -> the leader retries once (maxAttempts 2).
+    finishWorkerTask(claudeTask[0], "error", "boom");
+    await vi.waitFor(() => expect(workerTasks.size).toBe(3));
+    const retry = [...workerTasks.entries()].find(([id]) => !firstWorkerTasks.some(([first]) => first === id))!;
+    expect(retry[1]).toEqual({ agentId: "claude", prompt: claudeTask[1].prompt });
+    expect(roomState.tasks.get(subtasks[1].id as string)).toMatchObject({ attempts: 2 });
+
+    // First subtask succeeds and publishes its result to knowledge.
+    finishWorkerTask(zcodeTask[0], "done", "APK собран успешно");
+    await vi.waitFor(() => expect(roomState.knowledge.length).toBe(1));
+    expect(roomState.knowledge[0]).toMatchObject({ filename: `${subtasks[0].id}.md`, source: expect.stringMatching(/zcode$/) });
+    expect(String(roomState.knowledge[0].content)).toContain("APK собран успешно");
+    expect(roomState.tasks.get(subtasks[0].id as string)).toMatchObject({
+      status: "done", artifact: `knowledge/${subtasks[0].id}.md`,
+    });
+
+    // Second attempt succeeds -> parent task is finalized with a summary and knowledge entry.
+    finishWorkerTask(retry[0], "done", "Отчёт готов");
+    await vi.waitFor(() => expect(roomState.knowledge.some(entry => entry.filename === `${createdTask.taskId}-summary.md`)).toBe(true));
+    expect(roomState.knowledge).toHaveLength(3);
+    const summaryEntry = roomState.knowledge.find(entry => entry.filename === `${createdTask.taskId}-summary.md`)!;
+    expect(String(summaryEntry.content)).toContain("Собрать APK");
+    expect(String(summaryEntry.content)).toContain("Проверить отчёт");
+    expect(roomState.tasks.get(createdTask.taskId)).toMatchObject({
+      status: "done", outcome: "done", artifact: `knowledge/${createdTask.taskId}-summary.md`,
+    });
+    expect(String(roomState.tasks.get(createdTask.taskId)!.summary)).toContain("выполнено 2 из 2");
+
+    // Manual dispatch without any exec-capable team actor is refused with a clear conflict.
+    const noTeamRoom = await env.api("/v1/rooms", "POST", { name: "Empty room", projectPath: "/work", hostIds: [roomHost.hostId] }, owner.accessToken);
+    const emptyRoomId = (await body<{ room: { id: string } }>(noTeamRoom)).room.id;
+    const emptyTask = await env.api(`/v1/rooms/${emptyRoomId}/tasks`, "POST", { title: "Никто не возьмёт", dispatch: false }, owner.accessToken);
+    const emptyTaskId = (await body<{ taskId: string }>(emptyTask)).taskId;
+    const refused = await env.api(`/v1/rooms/${emptyRoomId}/tasks/${emptyTaskId}/dispatch`, "POST", {}, owner.accessToken);
+    expect(refused.status).toBe(409);
+    // Subtasks ran as relay tasks on the exec hosting computer.
+    const relayTask = (await body<{ task: TaskInfo }>(await env.api(`/v1/tasks/${zcodeTask[0]}`, "GET", undefined, owner.accessToken))).task;
+    expect(relayTask).toMatchObject({ status: "done", agentId: "zcode", hostId: roomHost.hostId });
+  }, 15_000);
+
+  it("leader engine respects maxAttempts, supports manual dispatch and reports failures in task.done", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const host = await env.pair(owner.accessToken);
+    const zcodeAgent = { id: "zcode", name: "ZCode", kind: "exec", capabilities: { exec: true }, status: "stopped", builtin: true };
+    const asRecord = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+    const roomState = {
+      tasks: new Map<string, Record<string, unknown>>(),
+      knowledge: [] as Array<Record<string, unknown>>,
+      claims: [] as Array<Record<string, unknown>>,
+    };
+    let nextRoomTask = 1;
+    let execCalls = 0;
+    const execIds: string[] = [];
+    const fake = await fakeHost(env, host, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      const payload = asRecord(frame.payload);
+      const taskId = typeof payload.taskId === "string" ? payload.taskId : "";
+      let result: Record<string, unknown> = {};
+      if (frame.cmd === "task.create") {
+        execCalls++;
+        const id = "exec-" + execCalls;
+        execIds.push(id);
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: id } });
+        return;
+      }
+      if (frame.cmd === "rooms.tasks.create") {
+        const id = "rtask-" + String(nextRoomTask++).padStart(6, "0");
+        const task = { id, title: String(payload.title ?? ""), prompt: payload.prompt, assignee: payload.assignee ?? null, model: payload.model ?? null, parentId: payload.parentId ?? null, status: "open", attempts: 0, maxAttempts: payload.maxAttempts ?? 3 };
+        roomState.tasks.set(id, task);
+        result = { taskId: id, title: task.title };
+      } else if (frame.cmd === "rooms.tasks.claim") {
+        const task = roomState.tasks.get(taskId);
+        roomState.claims.push({ taskId, agentId: payload.agentId });
+        if (task) Object.assign(task, { status: "in_progress", assignee: payload.agentId, attempts: Number(task.attempts ?? 0) + 1 });
+        result = { ok: Boolean(task), taskId };
+      } else if (frame.cmd === "rooms.tasks.finish") {
+        const task = roomState.tasks.get(taskId);
+        if (task) Object.assign(task, { status: payload.outcome === "done" ? "done" : "error", outcome: payload.outcome, artifact: payload.artifact ?? null, summary: payload.summary ?? null });
+        result = { ok: Boolean(task), taskId };
+      } else if (frame.cmd === "rooms.tasks.get") {
+        result = roomState.tasks.get(taskId) ?? {};
+      } else if (frame.cmd === "rooms.knowledge.publish") {
+        roomState.knowledge.push({ filename: payload.filename, content: payload.content, source: payload.source });
+        result = { file: payload.filename, source: payload.source };
+      }
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: result });
+    }, [zcodeAgent]);
+
+    const created = await env.api("/v1/rooms", "POST", { name: "Solo room", projectPath: "/work", hostIds: [host.hostId] }, owner.accessToken);
+    const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+    expect((await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+      mode: "manual", leader: `agent:${host.hostId}:zcode`,
+      members: [{ kind: "agent", hostId: host.hostId, agentId: "zcode", model: "GLM-5.4" }],
+    }, owner.accessToken)).status).toBe(200);
+
+    // dispatch:false leaves the task open and does not spawn subtasks.
+    const taskRes = await env.api(`/v1/rooms/${roomId}/tasks`, "POST", {
+      title: "Сломать сборку", dispatch: false,
+    }, owner.accessToken);
+    expect(taskRes.status).toBe(201);
+    const createdTask = await body<{ taskId: string; leader?: unknown }>(taskRes);
+    expect(createdTask.leader).toBeUndefined();
+    expect(execCalls).toBe(0);
+    expect([...roomState.tasks.values()].some(task => task.parentId === createdTask.taskId)).toBe(false);
+
+    // POST /tasks/:id/dispatch starts the leader for an existing task.
+    const dispatched = await env.api(`/v1/rooms/${roomId}/tasks/${createdTask.taskId}/dispatch`, "POST", {
+      subtasks: [{ title: "Только одна попытка" }], maxAttempts: 1,
+    }, owner.accessToken);
+    expect(dispatched.status).toBe(200);
+    const started = await body<{ started: boolean; subtasks: Array<Record<string, unknown>> }>(dispatched);
+    expect(started.started).toBe(true);
+    expect(started.subtasks).toHaveLength(1);
+    expect(execCalls).toBe(1);
+    const subtask = [...roomState.tasks.values()].find(task => task.parentId === createdTask.taskId)!;
+    expect(subtask).toMatchObject({ title: "Только одна попытка", assignee: `agent:${host.hostId}:zcode`, model: "GLM-5.4", maxAttempts: 1 });
+    // Running the same task twice while it is still active is rejected.
+    const duplicate = await env.api(`/v1/rooms/${roomId}/tasks/${createdTask.taskId}/dispatch`, "POST", {
+      subtasks: [{ title: "Только одна попытка" }], maxAttempts: 1,
+    }, owner.accessToken);
+    expect(duplicate.status).toBe(409);
+
+    fake.send({ type: "event", topic: "task.output", payload: { taskId: execIds[0], stream: "stderr", data: Buffer.from("build failed").toString("base64") } });
+    fake.send({ type: "event", topic: "task.status", payload: { taskId: execIds[0], status: "error", exitCode: 1 } });
+    await vi.waitFor(() => expect(roomState.tasks.get(createdTask.taskId)?.status).toBe("error"));
+    // maxAttempts=1: no retry, failure is recorded with the CLI output tail.
+    expect(execCalls).toBe(1);
+    expect(roomState.claims).toHaveLength(1);
+    expect(roomState.tasks.get(subtask.id as string)).toMatchObject({
+      status: "error", outcome: "error",
+    });
+    expect(String(roomState.tasks.get(subtask.id as string)!.summary)).toContain("build failed");
+    const parent = roomState.tasks.get(createdTask.taskId)!;
+    expect(parent).toMatchObject({ status: "error", outcome: "error", artifact: `knowledge/${createdTask.taskId}-summary.md` });
+    expect(String(parent.summary)).toContain("ошибок: 1");
+    expect(roomState.knowledge.some(entry => entry.filename === `${createdTask.taskId}-summary.md`)).toBe(true);
+  }, 15_000);
 });

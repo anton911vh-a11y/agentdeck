@@ -340,6 +340,7 @@ internal fun shortQuotaChipLabel(window: QuotaWindow): String {
     val shortWin = when {
         window.windowMinutes == 300 || window.label.contains("5 ч") -> "5ч"
         window.windowMinutes == 10080 || window.label.contains("Неделя") -> "Нед"
+        window.windowMinutes == 1440 || window.label.contains("День") -> "День"
         else -> window.label.substringAfter("·").trim().take(6)
     }
     return "$shortWin ${window.usedPercent}%"

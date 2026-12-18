@@ -430,7 +430,9 @@ export function chatAgentsOf(host: HostSummary | undefined): AgentInfo[] {
 }
 
 export function execAgentsOf(host: HostSummary | undefined): AgentInfo[] {
-  return (host?.agents || []).filter(agent => agent.kind === "exec" || agent.capabilities?.exec);
+  // `kind: "exec"` alone is not enough: MultiTool is an exec-kind harness that
+  // only exposes the chat API and must not be started through `task.create`.
+  return (host?.agents || []).filter(agent => agent.capabilities?.exec === true);
 }
 
 export function flattenMessages(result: ChatOpenResult): ChatItem[] {

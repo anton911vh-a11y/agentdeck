@@ -14,6 +14,7 @@ import { CodexChats } from "../src/chats/codexChats.ts";
 import { DshChats, isDeepSeekHarnessProcess, parseDshCredentialsGrant, parseDshLog, parseDshUserSummary } from "../src/chats/dshChats.ts";
 import { OpencodeChats } from "../src/chats/opencodeChats.ts";
 import { buildDshOverlayPatch, parseDesktopDshCatalog } from "../src/dshAgent.ts";
+import { parseMultiToolQuota } from "../src/multitoolAgent.ts";
 import { versionFrom } from "../src/util.ts";
 
 let home: string;
@@ -162,6 +163,44 @@ it("groups Antigravity chunks, ignores bookkeeping, and merges tool updates by c
       { group: "Claude/GPT", label: "Claude/GPT · Неделя", usedPercent: 93 },
     ],
   });
+
+  // A disabled 5h bucket is not enforced once the weekly limit is hit; it must
+  // be ignored instead of showing a bogus live limit.
+  const disabledQuota = parseAntigravityUsage({
+    command: {
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", window: "weekly", remaining_fraction: 0, reset_time: "2026-12-20T09:55:34Z" },
+              { id: "gemini-5h", window: "5h", disabled: true, remaining_fraction: 0.9999 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-weekly", window: "weekly", remaining_fraction: 1 },
+              { id: "3p-5h", window: "5h", remaining_fraction: 1 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  expect(disabledQuota?.windows).toMatchObject([
+    { group: "Gemini", label: "Gemini · Неделя", usedPercent: 100, resetsAt: "2026-12-20T09:55:34Z" },
+    { group: "Claude/GPT", label: "Claude/GPT · Неделя", usedPercent: 0 },
+    { group: "Claude/GPT", label: "Claude/GPT · 5 ч", usedPercent: 0 },
+  ]);
+  expect(disabledQuota?.exhausted).toBe(false);
+
+  // `agy usage --json` can take longer than the default 3 s probe timeout.
+  const agyFixture = fileURLToPath(new URL("./fixtures/fake-agy.mjs", import.meta.url));
+  const slowAgy = new AntigravityChats(hub, { command: agyFixture, env: { FAKE_AGY_DELAY_MS: "3500" } });
+  const slowQuota = (await slowAgy.options(true)).quota;
+  expect(slowQuota).toMatchObject({ planType: "Antigravity" });
+  expect(slowQuota?.windows[0]).toMatchObject({ group: "Gemini", usedPercent: 50 });
 
   const grant = parseDshCredentialsGrant('version: 1\nrecords:\n  deepseek-account-platform/default:\n    token: "tok-123"\n    issuer: "https://platform.deepseek.com"\n');
   expect(grant).toEqual({ token: "tok-123", issuer: "https://platform.deepseek.com" });
@@ -707,4 +746,45 @@ it("lists Codex chats from the local ~/.codex store, including unindexed rollout
   } finally {
     await codex.stop();
   }
+});
+
+it("maps MultiTool daily budgets to quota windows and a summary", () => {
+  const quota = parseMultiToolQuota({
+    budgets: {
+      resetAt: "2026-12-19T00:00:00.000Z",
+      deepseekModelAllowances: {
+        flash4: { limit: 100, used: 0, reserved: 0, scope: "fleet" },
+        flash41: { limit: 100, used: 12, reserved: 0, scope: "fleet", available: true },
+      },
+      deepseekAllowance: { limit: 100, used: 0, scope: "fleet" },
+      deepseekTokens: { limit: null, used: 0, scope: "per-host" },
+      gigachatChat: { limit: 10000, used: 0, scope: "per-host" },
+    },
+  });
+  expect(quota).toMatchObject({
+    exhausted: false,
+    planType: "MultiTool",
+    resetsAt: "2026-12-19T00:00:00.000Z",
+    windows: [
+      { id: "flash41", label: "DeepSeek Flash 4.1 · День", usedPercent: 12, windowMinutes: 1440, resetsAt: "2026-12-19T00:00:00.000Z" },
+      { id: "flash4", label: "DeepSeek Flash 4 · День", usedPercent: 0, windowMinutes: 1440 },
+    ],
+  });
+  expect(quota?.summary).toContain("DeepSeek Flash 4.1: 88%");
+  expect(quota?.summary).toContain("Токены DeepSeek");
+
+  // Legacy gateway without per-model allowances falls back to deepseekAllowance.
+  const legacy = parseMultiToolQuota({
+    budgets: { resetAt: "2026-12-19T00:00:00.000Z", deepseekAllowance: { limit: 100, used: 65, scope: "fleet" } },
+  });
+  expect(legacy?.windows).toMatchObject([{ id: "flash4", label: "DeepSeek Flash 4 · День", usedPercent: 65 }]);
+
+  // Reserved units count towards the used percentage.
+  const reserved = parseMultiToolQuota({
+    budgets: { deepseekModelAllowances: { flash41: { limit: 100, used: 50, reserved: 50 } } },
+  });
+  expect(reserved).toMatchObject({ exhausted: true, windows: [{ id: "flash41", usedPercent: 100 }] });
+
+  expect(parseMultiToolQuota(undefined)).toBeUndefined();
+  expect(parseMultiToolQuota({ budgets: {} })).toBeUndefined();
 });

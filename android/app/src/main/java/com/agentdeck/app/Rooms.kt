@@ -154,7 +154,7 @@ internal class RoomsViewModel(private val relay: Relay) : ActionViewModel() {
             val knowledge = runCatching {
                 relay.request("GET", "/v1/rooms/${segment(roomId)}/knowledge")["entries"].items().mapNotNull {
                     val obj = it as? JsonObject ?: return@mapNotNull null
-                    listOfNotNull(obj.str("title") ?: obj.str("key"), obj.str("text") ?: obj.str("content") ?: obj.str("value"))
+                    listOfNotNull(obj.str("title") ?: obj.str("key") ?: obj.str("filename"), obj.str("text") ?: obj.str("content") ?: obj.str("value"), obj.str("source"))
                         .joinToString(" — ").ifBlank { null }
                 }
             }.getOrDefault(emptyList())
@@ -191,6 +191,11 @@ internal class RoomsViewModel(private val relay: Relay) : ActionViewModel() {
 
     fun finishTask(roomId: String, taskId: String) = launchAction {
         relay.request("POST", "/v1/rooms/${segment(roomId)}/tasks/${segment(taskId)}/finish", fields("outcome" to "done"))
+        loadDetail(roomId)
+    }
+
+    fun dispatchTask(roomId: String, taskId: String) = launchAction {
+        relay.request("POST", "/v1/rooms/${segment(roomId)}/tasks/${segment(taskId)}/dispatch", JsonObject(emptyMap()))
         loadDetail(roomId)
     }
 }
@@ -475,21 +480,46 @@ private fun RoomDetailContent(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Задачи", style = MaterialTheme.typography.titleMedium)
                 val tasks = d?.tasks.orEmpty()
+                val childIds = tasks.mapNotNull { it.parentId?.takeIf(String::isNotBlank) }.toSet()
+                val topTasks = tasks.filter { it.id !in childIds }
                 if (tasks.isEmpty()) Text("Задач нет", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                tasks.forEach { task ->
+                topTasks.forEach { task ->
+                    val children = tasks.filter { it.parentId == task.id }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(task.title, style = MaterialTheme.typography.bodyMedium)
-                            Text(taskStatusLabel(task.status), style = MaterialTheme.typography.bodySmall,
+                            val details = listOfNotNull(
+                                taskStatusLabel(task.status),
+                                task.assignee?.takeIf(String::isNotBlank),
+                                task.model?.takeIf(String::isNotBlank),
+                                task.summary?.takeIf(String::isNotBlank)?.let { it.take(160) },
+                            ).joinToString(" · ")
+                            Text(details, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (task.artifact?.isNotBlank() == true) {
+                                Text(task.artifact, style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            children.forEach { child ->
+                                val childDetails = listOfNotNull(
+                                    "↳ ${child.title}",
+                                    taskStatusLabel(child.status),
+                                    child.assignee?.takeIf(String::isNotBlank),
+                                    child.model?.takeIf(String::isNotBlank),
+                                    child.attempts?.takeIf { it > 0 }?.let { "попытка $it" },
+                                ).joinToString(" · ")
+                                Text(childDetails, style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         if (task.status == "done") {
-                            Text("Готово", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            Text(task.outcome ?: "Готово", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         } else if (task.status == "in_progress" || task.assignee != null) {
                             TextButton(onClick = { vm.finishTask(room.id, task.id) }, enabled = !busy) { Text("Завершить") }
                         } else {
                             TextButton(onClick = { vm.claimTask(room.id, task.id) }, enabled = !busy) { Text("Взять") }
+                            TextButton(onClick = { vm.dispatchTask(room.id, task.id) }, enabled = !busy) { Text("Лидер") }
                         }
                     }
                 }
@@ -541,5 +571,6 @@ private fun roleLabel(role: String) = when (role) {
 private fun taskStatusLabel(status: String) = when (status) {
     "done" -> "Готово"
     "in_progress" -> "В работе"
+    "error" -> "Ошибка"
     else -> "Открыта"
 }

@@ -5,10 +5,10 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { AcpInitializeResult } from "@agentdeck/protocol";
-import type { ChatBranchRequest, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings } from "@agentdeck/protocol";
+import type { AgentQuotaInfo, ChatBranchRequest, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings } from "@agentdeck/protocol";
 import type { Logger } from "@agentdeck/acp-bridge";
 import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
-import { findMultiToolAsar, findMultiToolDatabasePath, multiToolGatewayEnv, readMultiToolGatewayToken, readMultiToolModelCatalog } from "../multitoolAgent.ts";
+import { findMultiToolAsar, findMultiToolDatabasePath, multiToolGatewayEnv, parseMultiToolQuota, readMultiToolGatewayToken, readMultiToolModelCatalog, readMultiToolQuota } from "../multitoolAgent.ts";
 import {
   asArray, asRecord, asText, formatBranchContext, isoDate, isTemporaryCwd, newestFirst, PERMISSION_MODE_OPTIONS,
   recentHistory, sliceMessagesForBranch, toolText, type CustomChatBackend, type UpdateCallback,
@@ -192,6 +192,11 @@ export class MultiToolChats implements CustomChatBackend {
   private readonly sessionPermission = new Map<string, PermissionMode>();
   private readonly branchPrefix = new Map<string, string>();
   private providerCache?: { at: number; providers: MultiToolProvider[]; connected: string[]; defaults: Record<string, string> };
+  private latestQuota?: AgentQuotaInfo;
+  private quotaFetchedAt = 0;
+  private quotaLastAttemptAt = 0;
+  private quotaFetch?: Promise<AgentQuotaInfo | undefined>;
+  private readonly knownSessions = new Set<string>();
 
   constructor(options: MultiToolChatsOptions, emitUpdate?: UpdateCallback) {
     this.deckHome = options.deckHome ?? agentDeckHome();
@@ -495,6 +500,47 @@ export class MultiToolChats implements CustomChatBackend {
     return this.providerCache;
   }
 
+  private fetchQuota(): Promise<AgentQuotaInfo | undefined> {
+    if (this.quotaFetch) return this.quotaFetch;
+    const fetchPromise = (async () => {
+      this.quotaLastAttemptAt = Date.now();
+      try {
+        const token = await readMultiToolGatewayToken();
+        const payload = token ? await readMultiToolQuota(token.token) : undefined;
+        const parsed = parseMultiToolQuota(payload);
+        if (parsed) {
+          const changed = JSON.stringify(parsed) !== JSON.stringify(this.latestQuota);
+          this.latestQuota = parsed;
+          this.quotaFetchedAt = Date.now();
+          if (changed && this.knownSessions.size > 0) {
+            for (const sessionId of this.knownSessions) {
+              this.emit(sessionId, { sessionUpdate: "quota_update", quota: parsed });
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: keep the previous quota if the gateway is unreachable.
+      }
+      return this.latestQuota;
+    })().finally(() => {
+      if (this.quotaFetch === fetchPromise) this.quotaFetch = undefined;
+    });
+    this.quotaFetch = fetchPromise;
+    return fetchPromise;
+  }
+
+  private async refreshQuota(force = false): Promise<AgentQuotaInfo | undefined> {
+    const now = Date.now();
+    const fresh = Boolean(this.latestQuota) && now - this.quotaFetchedAt < 30_000;
+    if (!force && fresh) return this.latestQuota;
+    if (this.latestQuota) {
+      // Serve the cached counters immediately and refresh them in the background.
+      if (!this.quotaFetch && now - this.quotaLastAttemptAt >= 5_000) void this.fetchQuota();
+      return this.latestQuota;
+    }
+    return this.fetchQuota();
+  }
+
   private defaultModel(): MultiToolModelSelection {
     const configured = this.prefs.defaultModel;
     if (configured && configured.includes("/")) { const idx = configured.indexOf("/"); return { providerID: configured.slice(0, idx), modelID: configured.slice(idx + 1) }; }
@@ -572,11 +618,12 @@ export class MultiToolChats implements CustomChatBackend {
 
   hasActiveWork(): boolean { return this.pending.size > 0; }
 
-  async options(force = false): Promise<{ configOptions?: unknown[]; subagentSettings?: SubagentSettings }> {
+  async options(force = false): Promise<{ configOptions?: unknown[]; subagentSettings?: SubagentSettings; quota?: AgentQuotaInfo }> {
     await this.ensureStateLoaded();
     await this.ensureSidecar();
     await this.refreshProviders(force);
-    return { configOptions: this.buildOptions() };
+    const quota = await this.refreshQuota(force);
+    return { configOptions: this.buildOptions(), ...(quota ? { quota } : {}) };
   }
 
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<{ configOptions: unknown[] }> {
@@ -677,6 +724,7 @@ export class MultiToolChats implements CustomChatBackend {
     await this.ensureStateLoaded();
     const summary = (await this.list()).find(chat => chat.id === sessionId);
     if (!summary) throw new Error("MultiTool chat was not found");
+    this.knownSessions.add(sessionId);
     const cwd = this.sessionCwds.get(sessionId) ?? summary.cwd;
     const rawMessages = asArray(await this.api("GET", "/session/" + encodeURIComponent(sessionId) + "/message", undefined, { directory: cwd }));
     const messages = mapMultiToolMessages(rawMessages);
@@ -687,12 +735,14 @@ export class MultiToolChats implements CustomChatBackend {
     const mode = this.currentPermissionMode(sessionId);
     this.sessionPermission.set(sessionId, mode);
     const { messages: recent, truncated } = recentHistory(messages);
+    const quota = await this.refreshQuota();
     return {
       sessionId, cwd, title: summary.title,
       messages: recent, ...(truncated ? { truncated } : {}),
       configOptions: this.buildOptions(sessionId),
       permissionMode: mode,
       ...(mode === "full" ? { autoApprove: true } : {}),
+      ...(quota ? { quota } : {}),
     };
   }
 
@@ -733,11 +783,14 @@ export class MultiToolChats implements CustomChatBackend {
     const sessionId = asText(raw.id);
     if (!sessionId) throw new Error("MultiTool did not return a session ID");
     this.sessionCwds.set(sessionId, cwd);
+    this.knownSessions.add(sessionId);
     if (model) this.sessionModels.set(sessionId, this.parseModelValue(model));
     await this.saveSessionState();
+    const quota = await this.refreshQuota();
     return {
       sessionId, cwd, title: asText(raw.title) ?? "Новый чат", messages: [],
       configOptions: this.buildOptions(sessionId), permissionMode: this.currentPermissionMode(sessionId),
+      ...(quota ? { quota } : {}),
     };
   }
 
@@ -758,8 +811,9 @@ export class MultiToolChats implements CustomChatBackend {
     return parts;
   }
 
-  async prompt(sessionId: string, promptInput: string | unknown[]): Promise<{ stopReason: "end_turn" | "cancelled" | "error"; error?: string }> {
+  async prompt(sessionId: string, promptInput: string | unknown[]): Promise<{ stopReason: "end_turn" | "cancelled" | "error"; error?: string; quota?: AgentQuotaInfo }> {
     await this.ensureStateLoaded();
+    this.knownSessions.add(sessionId);
     await this.ensureSidecar();
     if (this.pending.has(sessionId)) throw new Error("MultiTool already has an active turn for this chat");
     const blocks = typeof promptInput === "string" ? [{ type: "text", text: promptInput }] : promptInput;
@@ -796,7 +850,10 @@ export class MultiToolChats implements CustomChatBackend {
       throw error;
     }
     result = await promise;
-    return result;
+    // A turn consumes daily allowance; fetch the counters now so the caller
+    // gets the updated balance with the result instead of a stale cache.
+    const quota = await this.refreshQuota(true);
+    return { ...result, ...(quota ? { quota } : {}) };
   }
 
   async cancel(sessionId: string): Promise<void> {

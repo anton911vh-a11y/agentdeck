@@ -1,6 +1,6 @@
 {
   "name": "@agentdeck/host-desktop",
-  "version": "0.0.30",
+  "version": "0.0.31",
   "private": true,
   "description": "AgentDeck Host — настольное приложение для компьютеров с AI-харнесами (macOS, Windows, Linux)",
   "author": "AgentDeck",

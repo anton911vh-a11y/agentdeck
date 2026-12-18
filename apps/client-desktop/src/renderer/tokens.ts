@@ -159,7 +159,7 @@ export function installableCandidates(hosts: HostSummary[], prompt: string, incl
         fits: total === 0 || total < contextWindow * 0.9,
         online: host.online,
         chat: Boolean(agent.capabilities?.chat),
-        exec: Boolean(agent.capabilities?.exec) || agent.kind === "exec",
+        exec: agent.capabilities?.exec === true,
       });
     }
   }

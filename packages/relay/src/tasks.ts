@@ -39,8 +39,21 @@ function retainHistory(tasks: TaskInfo[]) {
 export class Tasks {
   private live = new Map<string, LiveTask>();
   private creating = new Map<string, { count: number; earlyBytes: number; early: TaskEvent[] }>();
+  /** Called once when a tracked task reaches a terminal status (done/error/cancelled). */
+  onFinished?: (hostId: string, taskId: string, status: TaskInfo["status"]) => void;
 
   constructor(private store: Store) {}
+
+  /** Decoded stdout/stderr text retained for a task (newest chunks up to the output limit). */
+  output(hostId: string, taskId: string): string {
+    const live = this.live.get(key(hostId, taskId));
+    if (!live) return "";
+    let text = "";
+    for (const frame of live.output) {
+      try { text += Buffer.from(frame.data, "base64").toString("utf8"); } catch { /* skip malformed chunk */ }
+    }
+    return text;
+  }
 
   async create(hostId: string, agentId: string, tunnel: Tunnel, prompt: string, cwd?: string) {
     const pending = this.creating.get(hostId) ?? { count: 0, earlyBytes: 0, early: [] };
@@ -134,6 +147,7 @@ export class Tasks {
     });
     for (const ws of live.clients) this.status(ws, { ...task, status, exitCode });
     this.prune();
+    this.onFinished?.(hostId, id, status);
   }
 
   attach(task: TaskInfo, ws: WebSocket) {

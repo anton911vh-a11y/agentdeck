@@ -268,3 +268,12 @@ internal class ChatsRepository(private val relay: Relay) {
         }, timeout = 3_600_000, onResult = apply)
     }
 }
+
+/**
+ * Every harness the host actually reports (chat or terminal-only such as ZCode).
+ * The drawer uses this list so only harnesses installed on the computer are shown.
+ */
+internal fun List<Host>.allAgents(): List<ChatAgent> = flatMap { host ->
+    host.agents.filter { validId(it.id) && (it.capabilities.chat || it.capabilities.exec) }
+        .map { ChatAgent(host, it) }
+}

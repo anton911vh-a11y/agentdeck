@@ -227,6 +227,9 @@ async function run(config: HostConfig, home: string): Promise<void> {
           }
           case "task.create": {
             const agent = registry.active(id, "exec");
+            if (agent.info.capabilities.exec !== true) {
+              throw new HostError("bad-request", `${agent.info.name} не поддерживает запуск задач из терминала`);
+            }
             const cwd = optionalString(data.cwd, "cwd") ?? agent.info.cwd ?? config.allowedWorkspaces[0] ?? homedir();
             return exec.create(agent, string(data.prompt, "prompt", true), cwd);
           }

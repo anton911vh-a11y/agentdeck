@@ -445,6 +445,47 @@ export interface Room {
 
 export interface RoomTeamView extends RoomTeam {}
 
+/** Room task stored in `<room>/tasks/queue.jsonl` and `<taskId>.json` on the room host. */
+export interface RoomTask {
+  id: string;
+  title: string;
+  prompt?: string;
+  scope?: string;
+  status?: "open" | "in_progress" | "done" | "error" | string;
+  createdAt?: number;
+  assignee?: string | null;
+  model?: string | null;
+  parentId?: string | null;
+  createdBy?: string;
+  attempts?: number;
+  maxAttempts?: number;
+  dependsOn?: string[];
+  startedAt?: number;
+  finishedAt?: number | null;
+  outcome?: string | null;
+  artifact?: string | null;
+  summary?: string | null;
+  [key: string]: unknown;
+}
+
+/** Subtask created by the leader engine for a room task. */
+export interface RoomLeaderSubtask {
+  taskId?: string;
+  title: string;
+  assignee: string;
+  hostId?: string;
+  agentId?: string;
+  model?: string;
+}
+
+/** Result of `POST /v1/rooms/{roomId}/tasks/{taskId}/dispatch` or the `leader` field of task creation. */
+export interface RoomLeaderStartResult {
+  started: boolean;
+  reason?: string;
+  parentTaskId: string;
+  subtasks?: RoomLeaderSubtask[];
+}
+
 export interface TranscriptEntry {
   seq: number;
   at: IsoDate;

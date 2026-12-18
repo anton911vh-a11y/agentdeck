@@ -191,6 +191,9 @@ private fun SignedInDeck(
         openHosts = { nav.openTab("hosts") },
         openRooms = { nav.openTab("rooms") },
         openSettings = { nav.openTab("settings") },
+        openTask = { hostId, agentId ->
+            nav.navigate("task/${Uri.encode(hostId)}/${Uri.encode(agentId)}")
+        },
     ) { openDrawer, history, state ->
         // The inner controller follows the activity while the outer entry owns the shared models.
         CompositionLocalProvider(LocalLifecycleOwner provides activityLifecycle) {

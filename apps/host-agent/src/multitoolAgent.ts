@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import type { AgentQuotaInfo, UsageLimitWindow } from "@agentdeck/protocol";
 import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -267,6 +268,148 @@ export async function readMultiToolModelCatalog(token: string | undefined): Prom
     }
   }
   return undefined;
+}
+
+/** Daily gateway readout for a device: `GET /me` → `budgets`. */
+export interface MultiToolQuotaFetch {
+  budgets: Record<string, unknown>;
+  probation?: { active?: boolean; until?: string };
+}
+
+/**
+ * Read the daily budget counters from MultiTool's gateway. The same `/me`
+ * endpoint returns the model catalog and the per-device daily allowances
+ * (DeepSeek Flash 4 / Flash 4.1, GigaChat, uploads, search). The token is
+ * only sent to the gateway and is never logged.
+ */
+export async function readMultiToolQuota(token: string | undefined): Promise<MultiToolQuotaFetch | undefined> {
+  if (!token) return undefined;
+  const bases = ["https://gw.gigatool.app", "https://gw2.gigatool.app", "https://gw3.multitool.works", "https://gw4.multitool.works"];
+  for (const base of bases) {
+    try {
+      const response = await fetch(base + "/me", {
+        headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) continue;
+      const body = await response.json() as Record<string, unknown>;
+      const budgets = body.budgets;
+      if (!budgets || typeof budgets !== "object" || Array.isArray(budgets)) continue;
+      const probation = body.probation && typeof body.probation === "object" && !Array.isArray(body.probation)
+        ? body.probation as { active?: boolean; until?: string }
+        : undefined;
+      return { budgets: budgets as Record<string, unknown>, ...(probation ? { probation } : {}) };
+    } catch {
+      // Try the next gateway mirror.
+    }
+  }
+  return undefined;
+}
+
+interface MultiToolCounter {
+  limit: number | null;
+  used: number | null;
+  reserved: number;
+  available: boolean;
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function counterOf(value: unknown): MultiToolCounter | undefined {
+  const rec = recordOf(value);
+  if (!rec) return undefined;
+  const limit = typeof rec.limit === "number" && Number.isFinite(rec.limit)
+    ? rec.limit
+    : rec.limit === null ? null : undefined;
+  const used = typeof rec.used === "number" && Number.isFinite(rec.used)
+    ? rec.used
+    : rec.used === null ? null : undefined;
+  if (limit === undefined || used === undefined) return undefined;
+  const reserved = typeof rec.reserved === "number" && Number.isFinite(rec.reserved) ? rec.reserved : 0;
+  return { limit, used, reserved, available: rec.available !== false };
+}
+
+/** Used fraction in percent, matching MultiTool's budgetLeftPercent rounding. */
+function counterUsedPercent(counter: MultiToolCounter): number | undefined {
+  if (counter.limit === null || counter.limit <= 0 || counter.used === null) return undefined;
+  const used = counter.used + counter.reserved;
+  return Math.max(0, Math.min(100, Math.round((used / counter.limit) * 100)));
+}
+
+function compactNumber(value: number): string {
+  if (Math.abs(value) < 1000) return String(Math.round(value));
+  try {
+    return new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+  } catch {
+    return String(Math.round(value));
+  }
+}
+
+/**
+ * Convert MultiTool's `/me` → `budgets` payload into the shared quota shape.
+ *
+ * Mirrors MultiTool's own "Дневные лимиты" dialog:
+ *  - DeepSeek Flash 4.1 — `deepseekModelAllowances.flash41`,
+ *  - DeepSeek Flash 4 — `deepseekModelAllowances.flash4`, falling back to the
+ *    legacy `deepseekAllowance` counter,
+ *  - GigaChat 4 MoA — unlimited whenever the catalog exposes it,
+ *  - everything resets daily at `resetAt`.
+ */
+export function parseMultiToolQuota(input: MultiToolQuotaFetch | undefined): AgentQuotaInfo | undefined {
+  const budgets = recordOf(input?.budgets);
+  if (!budgets) return undefined;
+  const resetAt = typeof budgets.resetAt === "string" && budgets.resetAt ? budgets.resetAt : undefined;
+  const allowances = recordOf(budgets.deepseekModelAllowances);
+  const flash41 = counterOf(allowances?.flash41);
+  const flash4 = counterOf(allowances?.flash4) ?? counterOf(budgets.deepseekAllowance);
+
+  const windows: UsageLimitWindow[] = [];
+  const summaryParts: string[] = [];
+  const addWindow = (id: string, title: string, counter: MultiToolCounter | undefined) => {
+    if (!counter || !counter.available) return;
+    const usedPercent = counterUsedPercent(counter);
+    if (usedPercent === undefined) return;
+    windows.push({
+      id,
+      group: "DeepSeek",
+      label: `${title} · День`,
+      usedPercent,
+      windowMinutes: 1440,
+      ...(resetAt ? { resetsAt: resetAt } : {}),
+    });
+    const left = 100 - usedPercent;
+    summaryParts.push(`${title}: ${left}%${counter.used !== null && counter.limit ? ` (${compactNumber(counter.used)} из ${compactNumber(counter.limit)})` : ""}`);
+  };
+  addWindow("flash41", "DeepSeek Flash 4.1", flash41);
+  addWindow("flash4", "DeepSeek Flash 4", flash4);
+
+  const tokens = counterOf(budgets.deepseekTokens);
+  if (tokens && tokens.used !== null) {
+    summaryParts.push(tokens.limit === null
+      ? `Токены DeepSeek: ${compactNumber(tokens.used)} сегодня`
+      : `Токены DeepSeek: ${compactNumber(tokens.used)} из ${compactNumber(tokens.limit)}`);
+  }
+
+  const gigachat = counterOf(budgets.gigachatChat);
+  if (gigachat && gigachat.limit === null) {
+    summaryParts.push("GigaChat 4 MoA: безлимитно");
+  } else if (gigachat && gigachat.used !== null && gigachat.limit) {
+    summaryParts.push(`GigaChat: ${compactNumber(gigachat.used)} из ${compactNumber(gigachat.limit)}`);
+  }
+
+  if (windows.length === 0 && summaryParts.length === 0) return undefined;
+  const exhausted = windows.length > 0 && windows.every(w => w.usedPercent >= 100);
+  return {
+    exhausted,
+    planType: "MultiTool",
+    summary: summaryParts.join(" · "),
+    ...(resetAt ? { resetsAt: resetAt } : {}),
+    windows,
+  };
 }
 
 /** Environment expected by the MultiTool sidecar for the GigaTool DeepSeek gateway. */

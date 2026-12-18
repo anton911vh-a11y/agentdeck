@@ -11,6 +11,7 @@ import type { JsonRpcMessage, JsonRpcRequest, JsonRpcResponse, PermissionMode, T
 import { AcpConnection, killWinProcessTree, prepareSpawn } from "./connection.js";
 import { AcpProcessError, parseLine, record, RpcError } from "./rpc.js";
 import { Transcripts } from "./transcripts.js";
+import { ClientTerminals, isClientTerminalMethod } from "./clientTerminals.js";
 
 export { AcpProcessError, killWinProcessTree, parseLine, prepareSpawn };
 
@@ -368,6 +369,7 @@ export class AcpHub {
   private readonly sessionCwds = new Map<string, string>();
   private readonly sessionOwners = new Map<string, AcpChannel>();
   private readonly sessionPermissionModes = new Map<string, PermissionMode>();
+  private readonly terminals: ClientTerminals;
   private defaultPermissionMode: PermissionMode = "ask_major";
 
   constructor(private readonly options: HubOptions) {
@@ -376,6 +378,10 @@ export class AcpHub {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
     this.promptTimeoutMs = options.promptTimeoutMs ?? 86_400_000;
     this.permissionTimeoutMs = options.permissionTimeoutMs ?? 86_400_000;
+    this.terminals = new ClientTerminals({
+      validateCwd: options.validateCwd,
+      sessionCwd: sessionId => this.sessionCwds.get(sessionId) ?? this.spec.cwd,
+    });
   }
 
   get state(): HubState {
@@ -426,7 +432,7 @@ export class AcpHub {
         method: "initialize",
         params: {
           protocolVersion: 1,
-          clientCapabilities: {},
+          clientCapabilities: { terminal: true },
           clientInfo: this.options.clientInfo ?? { name: "AgentDeck", version: "1.0.0" },
         },
       }, this.requestTimeoutMs);
@@ -461,6 +467,7 @@ export class AcpHub {
     this.initialize = undefined;
     for (const load of this.loads.values()) load.finish();
     const stopping = Promise.resolve().then(async () => {
+      this.terminals.closeAll();
       for (const id of this.channels.keys()) this.detach(id);
       for (const id of this.attaching.keys()) this.detach(id);
       for (const [id, permission] of this.permissions) this.cancelPermission(id, permission);
@@ -523,6 +530,7 @@ export class AcpHub {
 
     if (!("method" in message)) {
       if (typeof message.id !== "string") return;
+      if (typeof message.id === "number") return;
       const permission = this.permissions.get(message.id);
       if (permission && permission.delivered.has(origin) && (!permission.owner || permission.owner === origin)) {
         this.finishPermission(message.id, permission, message);
@@ -783,6 +791,7 @@ export class AcpHub {
       } else if (method === "session/close" && typeof params?.sessionId === "string") {
         connection.sessions.delete(params.sessionId);
         this.sessionOwners.delete(params.sessionId);
+        this.terminals.closeSession?.(params.sessionId);
       } else if (method === "session/prompt" && typeof params?.sessionId === "string") {
         const stopReason = typeof record(response.result)?.stopReason === "string"
           ? String(record(response.result)?.stopReason)
@@ -828,6 +837,20 @@ export class AcpHub {
     if (message.id !== undefined) {
       if (message.method === "session/request_permission") {
         await this.receivePermission(connection, { ...message, id: message.id });
+      } else if (isClientTerminalMethod(message.method)) {
+        try {
+          const result = await this.terminals.handle(message.method, message.params);
+          if (this.connection === connection && !this.stopped) {
+            connection.send({ jsonrpc: "2.0", id: message.id, result });
+          }
+        } catch (error) {
+          if (this.connection === connection && !this.stopped) {
+            connection.send({
+              jsonrpc: "2.0", id: message.id,
+              error: error instanceof RpcError ? error.rpc : { code: -32000, message: error instanceof Error ? error.message : String(error) },
+            });
+          }
+        }
       } else {
         connection.send({
           jsonrpc: "2.0", id: message.id,
@@ -921,6 +944,7 @@ export class AcpHub {
 
   private processFailed(connection: AcpConnection, error: AcpProcessError): void {
     if (this.connection !== connection) return;
+    this.terminals.closeAll();
     this.connection = undefined;
     this.initialize = undefined;
     this.starting = undefined;

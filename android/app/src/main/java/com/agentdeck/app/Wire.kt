@@ -103,6 +103,9 @@ internal fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitiv
 @Serializable internal data class RoomTask(
     val id: String, val title: String = "", val status: String = "open",
     val assignee: String? = null, val outcome: String? = null,
+    val model: String? = null, val parentId: String? = null,
+    val attempts: Int? = null, val maxAttempts: Int? = null,
+    val summary: String? = null, val artifact: String? = null,
 )
 @Serializable internal data class SubagentModelRef(val provider: String, val model: String, val label: String? = null)
 @Serializable internal data class SubagentSettings(

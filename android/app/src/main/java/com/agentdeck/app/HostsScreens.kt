@@ -327,7 +327,7 @@ internal fun AgentsScreen(vm: AgentsViewModel, back: () -> Unit, open: (String, 
                                 TextButton(onClick = { open("acp", agent.id) }, enabled = available) { Text("Сессии") }
                             if (agent.capabilities.webUi)
                                 TextButton(onClick = { open("web", agent.id) }, enabled = available) { Text("Полный интерфейс") }
-                            if (agent.kind == "exec" || agent.capabilities.exec)
+                            if (agent.capabilities.exec)
                                 TextButton(onClick = { open("task", agent.id) }) { Text("Задачи") }
                             if (agent.status == "running" || agent.status == "starting") {
                                 TextButton(onClick = { vm.control(agent, "stop") }, enabled = available) { Text("Остановить") }

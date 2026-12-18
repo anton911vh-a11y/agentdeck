@@ -282,10 +282,17 @@ export class Rooms {
         const rawModel = typeof item.model === "string" ? item.model.trim() : "";
         const model = rawModel || catalog.defaultModel || agent.id;
         if (model.length > 120) throw badRequest("Слишком длинное имя модели");
+        if (item.skills !== undefined && !Array.isArray(item.skills)) throw badRequest("Invalid skills");
+        const skills = Array.isArray(item.skills)
+          ? [...new Set(item.skills
+              .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+              .map(value => value.trim().slice(0, 40)))].slice(0, 20)
+          : [];
         push({
           id: `agent:${host.id}:${agent.id}`, kind: "agent", hostId: host.id, agentId: agent.id,
           userId: host.ownerId, label: `${agent.name} · ${host.name}`, model,
           ...(role ? { role } : {}),
+          ...(skills.length ? { skills } : {}),
         });
         continue;
       }

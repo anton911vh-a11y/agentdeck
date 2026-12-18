@@ -544,6 +544,11 @@ export class RelayClient {
       delete body.taskId;
       return this.request("POST", `${base}/tasks/${encodeURIComponent(taskId)}/${action}`, body);
     }
+    if (cmd === "rooms.tasks.dispatch") {
+      const body: Record<string, unknown> = { ...payload };
+      delete body.taskId;
+      return this.request("POST", `${base}/tasks/${encodeURIComponent(taskId)}/dispatch`, body);
+    }
     if (cmd === "rooms.tasks.list") {
       const data = await this.request("GET", `${base}/tasks`);
       return data;

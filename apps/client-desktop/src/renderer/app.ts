@@ -327,6 +327,9 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "room-task-finish":
       await Rooms.finishRoomTask(dataset.room || "", dataset.task || "");
       break;
+    case "room-task-dispatch":
+      await Rooms.dispatchRoomTask(dataset.room || "", dataset.task || "");
+      break;
     case "room-leave":
       await Rooms.leaveRoom(dataset.room || "", dataset.name || "");
       break;

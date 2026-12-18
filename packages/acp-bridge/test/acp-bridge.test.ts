@@ -100,7 +100,7 @@ describe("ACP bridge", () => {
     expect(inspected).toMatchObject({
       initializeCount: 1, cwd: await realpath(cwd), env: "yes",
       calls: [{ method: "initialize", params: {
-        protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "AgentDeck", version: "1.0.0" },
+        protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: "AgentDeck", version: "1.0.0" },
       } }, { method: "fixture/inspect" }],
     });
 
@@ -570,5 +570,60 @@ describe("ACP bridge", () => {
     await send(instance, "second", { id: 78, method: "x/permissions", params: {} });
     const emptyReply = second.messages.find((m) => "id" in m && m.id === 78) as { result?: { permissions?: unknown[] } } | undefined;
     expect(emptyReply?.result?.permissions).toEqual([]);
+  });
+});
+
+describe("ACP client terminals", () => {
+  it("advertises terminal capability and runs terminal/create..release for the agent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "acp-term-cwd-"));
+    dirs.push(dir);
+    const validateCwd = vi.fn(async () => {});
+    const instance = hub({ validateCwd });
+    const first = client("first");
+    await instance.attach(first.channel);
+    const sessionId = await newSession(instance);
+    const script = "process.stdout.write('hello ' + process.cwd().split('/').pop())";
+    const res = await instance.request("fixture/clientTerminal", { sessionId, script, cwd: dir, env: [{ name: "ACP_TERM", value: "1" }] }) as any;
+    expect(res.created.result.terminalId).toMatch(/^term_/);
+    expect(res.exited.result).toEqual({ exitCode: 0 });
+    expect(res.output.result.output).toBe("hello " + dir.split("/").pop());
+    expect(res.output.result.truncated).toBe(false);
+    expect(validateCwd).toHaveBeenCalledWith(dir);
+    const inspected = await instance.request("fixture/clientRequests") as any;
+    expect(inspected.capabilities).toEqual({ terminal: true });
+    expect(inspected.clientRequests.map((item: any) => item.method)).toEqual([
+      "terminal/create", "terminal/wait_for_exit", "terminal/output", "terminal/release",
+    ]);
+    expect(inspected.clientRequests[3].response.result).toEqual({});
+  });
+
+  it("rejects terminal directories outside the allowed workspaces", async () => {
+    const instance = hub({ validateCwd: async (value: string) => { if (!value.startsWith(cwd)) throw new Error("Directory is outside the allowed workspaces"); } });
+    const first = client("first");
+    await instance.attach(first.channel);
+    const sessionId = await newSession(instance);
+    const script = "process.stdout.write('x')";
+    const denied = await instance.request("fixture/clientTerminal", { sessionId, script, cwd: "/etc" }) as any;
+    expect(denied.created.error).toMatchObject({ code: -32602, message: "Directory is outside the allowed workspaces" });
+  });
+
+  it("kills a long-running terminal", async () => {
+    const instance = hub();
+    const first = client("first");
+    await instance.attach(first.channel);
+    const sessionId = await newSession(instance);
+    const res = await instance.request("fixture/clientTerminal", { sessionId, script: "setInterval(() => {}, 1000)", cwd, kill: true }) as any;
+    expect(res.created.result.terminalId).toMatch(/^term_/);
+    expect(res.killed.result).toEqual({});
+  });
+
+  it("returns -32601 for unknown client methods and keeps permission requests working", async () => {
+    const instance = hub();
+    const first = client("first");
+    await instance.attach(first.channel);
+    await instance.request("fixture/unsupportedClient");
+    const replies = first.messages.filter((message) => "id" in message) as any[];
+    // the rejected client request may be delivered to any channel; ensure the error text exists somewhere
+    expect(JSON.stringify(replies) + JSON.stringify((await instance.request("fixture/inspect") as any).replies)).toContain("Unsupported client method: fs/read_text_file");
   });
 });

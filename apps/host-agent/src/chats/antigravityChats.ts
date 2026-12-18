@@ -82,9 +82,19 @@ export interface AntigravityChatsOptions {
   syntheticOptions?: boolean;
   command?: string;
   env?: Record<string, string>;
+  /** Called when a background quota refresh finishes so clients can update live. */
+  onQuotaChanged?: (quota: AgentQuotaInfo, sessionIds: string[]) => void;
 }
 
 const AGY_QUOTA_TTL_MS = 30_000;
+/**
+ * `agy usage --json` routinely takes 4–6 s (it queries the quota service),
+ * while the default probe timeout is 3 s — a 3 s probe made the quota
+ * disappear intermittently. Leave generous headroom.
+ */
+const AGY_QUOTA_PROBE_TIMEOUT_MS = 15_000;
+/** Minimum gap between background quota refreshes triggered by forced options calls. */
+const AGY_QUOTA_RETRY_MS = 5_000;
 
 function shortAgyGroup(name: string): string {
   if (/gemini/i.test(name)) return "Gemini";
@@ -106,11 +116,13 @@ export function parseAntigravityUsage(raw: unknown): AgentQuotaInfo | undefined 
     const rawName = asText(group.name) ?? "Модели";
     const groupLabel = shortAgyGroup(rawName);
     const buckets = asArray(group.buckets).map(asRecord);
-    if (!buckets.length) continue;
-    groupsWithBuckets++;
+    let groupWindows = 0;
     let groupExhausted = false;
 
     for (const bucket of buckets) {
+      // A disabled bucket (e.g. the 5h window once the weekly limit is hit)
+      // is not enforced by Antigravity, so do not show it as a live limit.
+      if (bucket.disabled === true) continue;
       const rem = typeof bucket.remaining_fraction === "number" && Number.isFinite(bucket.remaining_fraction)
         ? bucket.remaining_fraction
         : undefined;
@@ -121,6 +133,7 @@ export function parseAntigravityUsage(raw: unknown): AgentQuotaInfo | undefined 
       const windowMinutes = winKey === "5h" ? 300 : winKey === "weekly" ? 10080 : undefined;
       const resetsAt = asText(bucket.reset_time) || undefined;
       if (usedPercent >= 100) groupExhausted = true;
+      groupWindows++;
       windows.push({
         id: asText(bucket.id) ?? `${groupLabel}:${winKey ?? windows.length}`,
         group: groupLabel,
@@ -130,6 +143,8 @@ export function parseAntigravityUsage(raw: unknown): AgentQuotaInfo | undefined 
         ...(resetsAt ? { resetsAt } : {}),
       });
     }
+    if (!groupWindows) continue;
+    groupsWithBuckets++;
     if (groupExhausted) exhaustedGroups++;
   }
 
@@ -161,8 +176,12 @@ export class AntigravityChats implements ChatProvider {
   private readonly includeSynthetic: boolean;
   private readonly command?: string;
   private readonly env?: Record<string, string>;
+  private readonly onQuotaChanged?: (quota: AgentQuotaInfo, sessionIds: string[]) => void;
+  private readonly knownSessions = new Set<string>();
   private latestQuota?: AgentQuotaInfo;
   private quotaFetchedAt = 0;
+  private quotaLastAttemptAt = 0;
+  private quotaFetch?: Promise<AgentQuotaInfo | undefined>;
 
   constructor(
     private readonly hub: AntigravityHub,
@@ -176,28 +195,55 @@ export class AntigravityChats implements ChatProvider {
       this.includeSynthetic = Boolean(opts?.syntheticOptions);
       this.command = opts?.command;
       this.env = opts?.env;
+      this.onQuotaChanged = opts?.onQuotaChanged;
     }
+    // Warm the quota cache as soon as the provider is created: the CLI call
+    // takes several seconds and the first options/open request should not wait.
+    if (this.command) void this.fetchQuota();
+  }
+
+  private fetchQuota(): Promise<AgentQuotaInfo | undefined> {
+    if (!this.command) return Promise.resolve(undefined);
+    if (this.quotaFetch) return this.quotaFetch;
+    const command = this.command;
+    const fetchPromise = (async () => {
+      this.quotaLastAttemptAt = Date.now();
+      try {
+        const out = await probe(command, ["usage", "--json"], this.env, 8192, AGY_QUOTA_PROBE_TIMEOUT_MS);
+        if (!out) return this.latestQuota;
+        const start = out.indexOf("{");
+        if (start < 0) return this.latestQuota;
+        const parsed = parseAntigravityUsage(JSON.parse(out.slice(start)));
+        if (parsed) {
+          const changed = JSON.stringify(parsed) !== JSON.stringify(this.latestQuota);
+          this.latestQuota = parsed;
+          this.quotaFetchedAt = Date.now();
+          if (changed && this.knownSessions.size > 0) {
+            this.onQuotaChanged?.(parsed, [...this.knownSessions]);
+          }
+        }
+      } catch {
+        // Non-fatal: keep previous quota if CLI call fails.
+      }
+      return this.latestQuota;
+    })().finally(() => {
+      if (this.quotaFetch === fetchPromise) this.quotaFetch = undefined;
+    });
+    this.quotaFetch = fetchPromise;
+    return fetchPromise;
   }
 
   private async refreshQuota(force = false): Promise<AgentQuotaInfo | undefined> {
     if (!this.command) return undefined;
-    if (!force && this.latestQuota && Date.now() - this.quotaFetchedAt < AGY_QUOTA_TTL_MS) {
+    const now = Date.now();
+    const fresh = Boolean(this.latestQuota) && now - this.quotaFetchedAt < AGY_QUOTA_TTL_MS;
+    if (!force && fresh) return this.latestQuota;
+    if (this.latestQuota) {
+      // Serve the cached value immediately and refresh in the background.
+      if (!this.quotaFetch && now - this.quotaLastAttemptAt >= AGY_QUOTA_RETRY_MS) void this.fetchQuota();
       return this.latestQuota;
     }
-    try {
-      const out = await probe(this.command, ["usage", "--json"], this.env);
-      if (!out) return this.latestQuota;
-      const start = out.indexOf("{");
-      if (start < 0) return this.latestQuota;
-      const parsed = parseAntigravityUsage(JSON.parse(out.slice(start)));
-      if (parsed) {
-        this.latestQuota = parsed;
-        this.quotaFetchedAt = Date.now();
-      }
-    } catch {
-      // Non-fatal: keep previous quota if CLI call fails.
-    }
-    return this.latestQuota;
+    return this.fetchQuota();
   }
 
   private defaultPermissionMode(): PermissionMode {
@@ -345,6 +391,7 @@ export class AntigravityChats implements ChatProvider {
   async open(sessionId: string): Promise<ChatOpenResult> {
     const chat = (await this.list()).find(summary => summary.id === sessionId);
     if (!chat) throw new Error("Antigravity chat was not found");
+    this.knownSessions.add(sessionId);
     const mode = this.currentPermissionMode(sessionId);
     this.sessionModes.set(sessionId, mode);
     this.hub.setSessionPermissionMode?.(sessionId, mode);
@@ -399,6 +446,7 @@ export class AntigravityChats implements ChatProvider {
 
   async new({ cwd }: ChatNewRequest) {
     const created = newAcpSession(await this.hub.request("session/new", { cwd, mcpServers: [] }), cwd);
+    this.knownSessions.add(created.sessionId);
     const opts = { models: created.models, configOptions: created.configOptions };
     this.cachedOptions.set(created.sessionId, opts);
     if (opts.configOptions?.length) this.latestOptions = opts;

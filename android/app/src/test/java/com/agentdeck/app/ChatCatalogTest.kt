@@ -8,6 +8,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatCatalogTest {
+    @Test fun harnessDirectoryIncludesChatAndTerminalOnlyAgents() {
+        val host = Host(
+            id = "h1", name = "Mac", agents = listOf(
+                Agent("dsh", "DeepSeek Harness", "acp", capabilities = Capabilities(chat = true)),
+                Agent("zcode", "ZCode", "exec", capabilities = Capabilities(exec = true)),
+                Agent("silent", "Silent", "exec"),
+                Agent("..", "Bad", "exec", capabilities = Capabilities(exec = true)),
+            ),
+        )
+        assertEquals(listOf("dsh", "zcode"), listOf(host).allAgents().map { it.agent.id })
+    }
+
     @Test fun keepsLegacyChatsAndExcludesExplicitlyHiddenSessions() {
         val records = parseJson("""
             {"chats":[

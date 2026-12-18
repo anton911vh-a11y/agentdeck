@@ -158,52 +158,155 @@ export class RoomSpace {
     return (await this.registry())?.agents ?? [];
   }
 
-  /** Создать комнатную задачу в queue.jsonl. */
-  async createTask(payload: Record<string, unknown>): Promise<{ taskId: string; title: string }> {
-    await this.ensure();
-    const title = string(payload.title ?? payload.prompt, "title");
-    const assignee = optionalString(payload.assignee, "assignee") ?? null;
-    const id = `rtask-${String(Date.now()).slice(-6)}`;
-    const rec = { id, title, scope: "room", status: "open", createdAt: Date.now(), assignee, attempts: 0, maxAttempts: 3, dependsOn: [] as string[] };
-    await writeFile(this.path("tasks", "queue.jsonl"), JSON.stringify(rec) + "\n", { flag: "a" });
-    await this.writeJsonAtomic(this.path("tasks", `${id}.json`), { ...rec, spec: title, result: null });
-    await this.appendEvent("task.created", "system", id, { title });
-    return { taskId: id, title };
+  private queuePath(): string {
+    return this.path("tasks", "queue.jsonl");
   }
 
-  /** Взять задачу в работу (advisory lock). */
-  async claimTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string }> {
-    const taskId = assertTaskId(string(payload.taskId, "taskId"));
-    const agentId = optionalString(payload.agentId, "agentId") ?? "system";
-    const ok = await this.acquireLock(`task-${taskId}`, agentId);
-    if (ok) {
-      await this.appendEvent("task.claimed", agentId, taskId, {});
-      await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`),
-        { ...((await this.readJson(this.path("tasks", `${taskId}.json`))) ?? {}), assignee: agentId, startedAt: Date.now() });
-    }
-    return { ok, taskId };
-  }
-
-  /** Зафиксировать результат и снять блокировку. */
-  async finishTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string }> {
-    const taskId = assertTaskId(string(payload.taskId, "taskId"));
-    const agentId = optionalString(payload.agentId, "agentId") ?? "system";
-    const outcome = string(payload.outcome ?? "done", "outcome");
-    const artifact = optionalString(payload.artifact, "artifact");
-    const meta = (await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.json`))) ?? {};
-    await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`), { ...meta, outcome, finishedAt: Date.now(), artifact: artifact ?? null });
-    await this.appendEvent("task.done", agentId, taskId, { outcome, artifact });
-    await this.releaseLock(`task-${taskId}`);
-    return { ok: true, taskId };
-  }
-
-  async listTasks(): Promise<unknown[]> {
+  private async readQueue(): Promise<Record<string, unknown>[]> {
     try {
-      const text = await readFile(this.path("tasks", "queue.jsonl"), "utf8");
-      return text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+      const text = await readFile(this.queuePath(), "utf8");
+      return text.split("\n").filter(line => line.trim()).flatMap(line => {
+        try {
+          const parsed = JSON.parse(line) as unknown;
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? [parsed as Record<string, unknown>] : [];
+        } catch {
+          return [];
+        }
+      });
     } catch {
       return [];
     }
+  }
+
+  private async writeQueue(records: Record<string, unknown>[]): Promise<void> {
+    const file = this.queuePath();
+    const tmp = `${file}.tmp.${randomUUID()}`;
+    await writeFile(tmp, records.map(record => JSON.stringify(record)).join("\n") + (records.length ? "\n" : ""));
+    await rename(tmp, file);
+  }
+
+  private async upsertQueue(record: Record<string, unknown>): Promise<void> {
+    const records = await this.readQueue();
+    const index = records.findIndex(row => row.id === record.id);
+    if (index >= 0) records[index] = { ...records[index], ...record };
+    else records.push(record);
+    await this.writeQueue(records);
+  }
+
+  private nextTaskId(taken: Set<string>): string {
+    let suffix = Date.now() % 1_000_000;
+    let id = `rtask-${String(suffix).padStart(6, "0")}`;
+    while (taken.has(id)) {
+      suffix = (suffix + 1) % 1_000_000;
+      id = `rtask-${String(suffix).padStart(6, "0")}`;
+    }
+    return id;
+  }
+
+  /** Создать комнатную задачу (в том числе подзадачу лидера: assignee + model + parentId). */
+  async createTask(payload: Record<string, unknown>): Promise<{ taskId: string; title: string; assignee: string | null; model: string | null; maxAttempts: number }> {
+    await this.ensure();
+    const title = string(payload.title ?? payload.prompt, "title");
+    const prompt = optionalString(payload.prompt, "prompt") ?? title;
+    const assignee = optionalString(payload.assignee, "assignee") ?? null;
+    const model = optionalString(payload.model, "model") ?? null;
+    const parentId = payload.parentId === undefined || payload.parentId === null
+      ? null
+      : assertTaskId(string(payload.parentId, "parentId"));
+    const dependsOn = payload.dependsOn === undefined
+      ? []
+      : (Array.isArray(payload.dependsOn) ? payload.dependsOn.map(item => assertTaskId(string(item, "dependsOn"))) : (() => { throw new HostError("bad-request", "Invalid dependsOn"); })());
+    const rawMaxAttempts = typeof payload.maxAttempts === "number" && Number.isInteger(payload.maxAttempts) ? payload.maxAttempts : 3;
+    const maxAttempts = Math.max(1, Math.min(20, rawMaxAttempts));
+    const createdBy = optionalString(payload.createdBy, "createdBy");
+    const queue = await this.readQueue();
+    const id = this.nextTaskId(new Set(queue.map(row => typeof row.id === "string" ? row.id : "")));
+    const rec = {
+      id, title, prompt, scope: "room", status: "open", createdAt: Date.now(),
+      assignee, model, parentId, attempts: 0, maxAttempts, dependsOn,
+      ...(createdBy ? { createdBy } : {}),
+    };
+    await writeFile(this.queuePath(), JSON.stringify(rec) + "\n", { flag: "a" });
+    await this.writeJsonAtomic(this.path("tasks", `${id}.json`), { ...rec, spec: prompt, result: null });
+    await this.appendEvent("task.created", createdBy ?? "system", id, {
+      title, ...(assignee ? { assignee } : {}), ...(model ? { model } : {}), ...(parentId ? { parentId } : {}),
+    });
+    return { taskId: id, title, assignee, model, maxAttempts };
+  }
+
+  /** Взять задачу в работу (advisory lock). Повторный claim тем же исполнителем — новая попытка. */
+  async claimTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string; attempts?: number }> {
+    const taskId = assertTaskId(string(payload.taskId, "taskId"));
+    const agentId = optionalString(payload.agentId, "agentId") ?? "system";
+    await this.ensure();
+    let ok = await this.acquireLock(`task-${taskId}`, agentId);
+    if (!ok) {
+      try {
+        const info = JSON.parse(await readFile(this.path("locks", `task-${taskId}.lock`, "info"), "utf8")) as { holder?: string };
+        ok = info.holder === agentId;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) return { ok: false, taskId };
+    const queue = await this.readQueue();
+    const index = queue.findIndex(row => row.id === taskId);
+    const meta = (await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.json`))) ?? {};
+    const base: Record<string, unknown> = { ...meta, ...(index >= 0 ? queue[index] : {}), id: taskId };
+    const attempts = (typeof base.attempts === "number" ? base.attempts : 0) + 1;
+    const updated = {
+      ...base,
+      status: "in_progress",
+      assignee: agentId,
+      attempts,
+      startedAt: typeof base.startedAt === "number" ? base.startedAt : Date.now(),
+    };
+    await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`),
+      { ...updated, spec: base.spec ?? base.prompt ?? base.title ?? taskId, result: base.result ?? null });
+    await this.upsertQueue(updated);
+    await this.appendEvent("task.claimed", agentId, taskId, { attempts });
+    return { ok: true, taskId, attempts };
+  }
+
+  /** Зафиксировать результат (сводку, артефакт) и снять блокировку. */
+  async finishTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string; status: string }> {
+    const taskId = assertTaskId(string(payload.taskId, "taskId"));
+    await this.ensure();
+    const agentId = optionalString(payload.agentId, "agentId") ?? "system";
+    const outcome = string(payload.outcome ?? "done", "outcome");
+    const artifact = optionalString(payload.artifact, "artifact");
+    const summary = typeof payload.summary === "string" ? payload.summary : undefined;
+    const status = outcome === "done" ? "done" : "error";
+    const meta = (await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.json`))) ?? {};
+    const queue = await this.readQueue();
+    const index = queue.findIndex(row => row.id === taskId);
+    const base: Record<string, unknown> = { ...meta, ...(index >= 0 ? queue[index] : {}), id: taskId };
+    const updated = {
+      ...base,
+      status, outcome, finishedAt: Date.now(), artifact: artifact ?? null,
+      ...(summary !== undefined ? { summary } : {}),
+    };
+    await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`),
+      { ...updated, spec: base.spec ?? base.prompt ?? base.title ?? taskId, result: base.result ?? null });
+    await this.upsertQueue(updated);
+    await this.appendEvent("task.done", agentId, taskId, {
+      outcome, ...(artifact ? { artifact } : {}), ...(summary ? { summary } : {}),
+    });
+    await this.releaseLock(`task-${taskId}`);
+    return { ok: true, taskId, status };
+  }
+
+  async getTask(payload: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const taskId = assertTaskId(string(payload.taskId, "taskId"));
+    const meta = await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.json`));
+    const queue = await this.readQueue();
+    const entry = queue.find(row => row.id === taskId);
+    if (!meta && !entry) return null;
+    return { ...(entry ?? {}), ...(meta ?? {}) };
+  }
+
+  async listTasks(): Promise<unknown[]> {
+    return this.readQueue();
   }
 
   /** Опубликовать знание: черновик → rename в knowledge/, обновить index. */
@@ -222,7 +325,7 @@ export class RoomSpace {
     await writeFile(join(draftDir, filename), content);
     await rename(join(draftDir, filename), targetPath);
     const idx = (await this.readJson<{ entries: Array<Record<string, unknown>> }>(this.path("knowledge", "index.json"))) ?? { entries: [] };
-    const entry = { id: `kb-${Date.now()}`, path: `knowledge/${filename}`, updatedAt: Date.now(), source };
+    const entry = { id: `kb-${Date.now()}`, path: `knowledge/${filename}`, filename, updatedAt: Date.now(), source };
     const existing = idx.entries.findIndex(e => e.path === `knowledge/${filename}`);
     if (existing >= 0) idx.entries[existing] = entry; else idx.entries.push(entry);
     await this.writeJsonAtomic(this.path("knowledge", "index.json"), idx);
@@ -240,6 +343,7 @@ export class RoomSpace {
       case "tasks.create": return this.createTask(payload);
       case "tasks.claim": return this.claimTask(payload);
       case "tasks.finish": return this.finishTask(payload);
+      case "tasks.get": return this.getTask(payload);
       case "tasks.list": return this.listTasks();
       case "knowledge.list": return this.listKnowledge();
       case "knowledge.publish": return this.publishKnowledge(payload);

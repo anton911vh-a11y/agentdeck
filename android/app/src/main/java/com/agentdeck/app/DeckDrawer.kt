@@ -90,7 +90,7 @@ internal data class ChatHistory(
 @Composable
 internal fun DeckDrawer(
     user: User, vm: ChatsViewModel, openChats: () -> Unit, openHosts: () -> Unit, openSettings: () -> Unit,
-    openRooms: () -> Unit,
+    openRooms: () -> Unit, openTask: (String, String) -> Unit,
     content: @Composable (openDrawer: () -> Unit, history: ChatHistory, state: ChatsState) -> Unit,
 ) {
     val state = vm.state.observe()
@@ -147,37 +147,56 @@ internal fun DeckDrawer(
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 val activeHostId = state.activeHost?.id
-                val hostAgents = remember(state.agents, activeHostId) {
-                    if (activeHostId != null) state.agents.filter { it.host.id == activeHostId } else state.agents
+                // Harnesses come from the host directory itself (chat and exec-only),
+                // so the drawer mirrors exactly what is installed on the computer.
+                val hostHarnesses = remember(state.hosts, activeHostId) {
+                    val hosts = if (activeHostId != null) state.hosts.filter { it.id == activeHostId } else state.hosts
+                    val agents = hosts.allAgents()
+                    val known = DeckAppSource.entries.mapNotNull { source ->
+                        val matches = agents.filter { it.agent.id == source.id }
+                        matches.takeIf { it.isNotEmpty() }?.let { source to it }
+                    }
+                    val unknown = agents.filter { item -> DeckAppSource.entries.none { it.id == item.agent.id } }
+                        .groupBy { it.agent.id }
+                        .values
+                        .sortedBy { group -> group.first().appName }
+                        .map { (null as DeckAppSource?) to it }
+                    known + unknown
                 }
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     item { DrawerHeading("Приложения") }
-                    DeckAppSource.entries.forEach { app ->
-                        val matchesApp = hostAgents.filter { it.agent.id == app.id }
-                        // Показываем только харнесы, установленные на компьютере(ах) пользователя.
-                        if (matchesApp.isNotEmpty()) {
-                            item(key = "app:${app.id}") {
-                                AppSwitchRow(app.title, app.tint, matchesApp, state.selected, icon = {
-                                    Icon(painterResource(app.icon), null, Modifier.size(19.dp), tint = app.tint)
-                                }) {
+                    hostHarnesses.forEachIndexed { index, (source, agents) ->
+                        val title = source?.title ?: agents.first().appName
+                        val tint = source?.tint ?: Color(0xFF91A9FF)
+                        val chatCapable = agents.any { it.agent.capabilities.chat }
+                        val execCapable = agents.any { it.agent.capabilities.exec }
+                        item(key = "app:${source?.id ?: agents.first().agent.id}:$index") {
+                            AppSwitchRow(
+                                title = title,
+                                tint = tint,
+                                agents = agents,
+                                selected = state.selected,
+                                chatCapable = chatCapable,
+                                icon = {
+                                    if (source != null) Icon(painterResource(source.icon), null, Modifier.size(19.dp), tint = tint)
+                                    else Icon(Icons.Default.Build, null, Modifier.size(18.dp), tint = tint)
+                                },
+                            ) { picked ->
+                                if (chatCapable) {
+                                    val target = agents.firstOrNull { it.host.id == picked.host.id && it.agent.capabilities.chat }
+                                        ?: agents.firstOrNull { it.agent.capabilities.chat }
+                                        ?: picked
                                     query = ""
-                                    vm.chooseAgent(it)
+                                    vm.chooseAgent(target.key)
                                     openChats()
+                                } else if (execCapable) {
+                                    query = ""
+                                    closeThen { openTask(picked.host.id, picked.agent.id) }
                                 }
                             }
-                        }
-                    }
-                    items(hostAgents.filter { agent -> DeckAppSource.entries.none { it.id == agent.agent.id } },
-                        key = { "agent:${it.key}" }) { agent ->
-                        AppSwitchRow(agent.appName, MaterialTheme.colorScheme.primary, listOf(agent), state.selected, icon = {
-                            Icon(Icons.Default.Build, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        }) {
-                            query = ""
-                            vm.chooseAgent(it)
-                            openChats()
                         }
                     }
                     item { DrawerHeading("Проекты") }
@@ -302,10 +321,11 @@ private fun HostSwitcherBar(active: Host, hosts: List<Host>, onSelect: (Host) ->
 @Composable
 private fun AppSwitchRow(
     title: String, tint: Color, agents: List<ChatAgent>, selected: ChatAgentKey?,
-    icon: @Composable () -> Unit, pick: (ChatAgentKey) -> Unit,
+    chatCapable: Boolean, icon: @Composable () -> Unit, pick: (ChatAgent) -> Unit,
 ) {
-    val active = agents.firstOrNull { it.key == selected }
+    val active = agents.firstOrNull { it.agent.capabilities.chat && it.key == selected }
     val online = active?.host?.online ?: agents.any { it.host.online }
+    val kind = if (chatCapable) "" else " · Задачи"
     DrawerRow(title, active != null, enabled = agents.isNotEmpty(), leading = {
         Surface(color = tint.copy(alpha = .14f), shape = RoundedCornerShape(10.dp)) {
             Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
@@ -313,14 +333,14 @@ private fun AppSwitchRow(
             }
         }
     }, subtitle = when {
-        online -> "В сети"
-        agents.isNotEmpty() -> "Не в сети"
+        online -> "В сети$kind"
+        agents.isNotEmpty() -> "Не в сети$kind"
         else -> "Не установлено"
     }, trailing = {
         Box(Modifier.size(6.dp).background(
             if (online) Color(0xFF77C5A2) else MaterialTheme.colorScheme.outline, CircleShape))
     }) {
-        agents.firstOrNull()?.let { pick(it.key) }
+        (active ?: agents.firstOrNull { it.host.online } ?: agents.firstOrNull())?.let(pick)
     }
 }
 

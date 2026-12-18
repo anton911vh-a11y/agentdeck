@@ -8,6 +8,9 @@ const sessions = new Map();
 const permissions = new Map();
 const calls = [];
 const replies = [];
+const clientReplies = new Map();
+const clientRequests = [];
+let nextClientRequest = 0;
 let initializeCount = 0;
 let nextPermission = 0;
 let output = Promise.resolve();
@@ -40,6 +43,11 @@ for await (const line of lines) {
   const request = JSON.parse(line);
   const { id, method, params } = request;
   if (method) calls.push(request);
+  if (method === undefined && typeof id === "string" && clientReplies.has(id)) {
+    clientReplies.get(id)(request);
+    clientReplies.delete(id);
+    continue;
+  }
   switch (method) {
     case undefined: {
       replies.push(request);
@@ -125,6 +133,36 @@ for await (const line of lines) {
       break;
     case "fixture/echo":
       setTimeout(() => send({ id, result: { id, params, extra: request.extra } }), params?.delay ?? 0);
+      break;
+    case "fixture/clientTerminal": {
+      const ask = (method, params) => new Promise((resolve) => {
+        const requestId = "client-" + (++nextClientRequest);
+        clientReplies.set(requestId, resolve);
+        send({ id: requestId, method, params });
+      });
+      void (async () => {
+        const created = await ask("terminal/create", { sessionId: params.sessionId, command: process.execPath, args: ["-e", params.script], cwd: params.cwd, env: params.env });
+        clientRequests.push({ method: "terminal/create", response: created });
+        if (created.error) { send({ id, result: { created } }); return; }
+        const terminalId = created.result.terminalId;
+        if (params.kill) {
+          const killed = await ask("terminal/kill", { sessionId: params.sessionId, terminalId });
+          clientRequests.push({ method: "terminal/kill", response: killed });
+          send({ id, result: { created, killed } });
+          return;
+        }
+        const exited = await ask("terminal/wait_for_exit", { sessionId: params.sessionId, terminalId });
+        clientRequests.push({ method: "terminal/wait_for_exit", response: exited });
+        const output = await ask("terminal/output", { sessionId: params.sessionId, terminalId });
+        clientRequests.push({ method: "terminal/output", response: output });
+        const released = await ask("terminal/release", { sessionId: params.sessionId, terminalId });
+        clientRequests.push({ method: "terminal/release", response: released });
+        send({ id, result: { created, exited, output, released } });
+      })();
+      break;
+    }
+    case "fixture/clientRequests":
+      send({ id, result: { clientRequests, capabilities: calls.find((call) => call.method === "initialize")?.params?.clientCapabilities } });
       break;
     case "fixture/unsupportedClient":
       send({ id: "agent-request", method: "fs/read_text_file", params: { path: "example" } });

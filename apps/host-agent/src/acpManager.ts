@@ -299,6 +299,12 @@ export class AcpManager {
                 syntheticOptions: true,
                 command: agent.command,
                 env: agent.env,
+                onQuotaChanged: (quota, sessionIds) => {
+                  for (const sessionId of sessionIds) {
+                    const decorated = this.autoContinue?.decorateQuota("antigravity", sessionId, quota, true) ?? quota;
+                    this.publishQuota("antigravity", sessionId, decorated);
+                  }
+                },
               });
               this.providers.set("antigravity", agyProvider);
             }

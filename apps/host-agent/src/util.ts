@@ -156,7 +156,7 @@ export async function stopChild(child: ChildProcess): Promise<void> {
 }
 
 export async function probe(
-  command: string, args: string[], env?: Record<string, string>, outputLimit = 8192,
+  command: string, args: string[], env?: Record<string, string>, outputLimit = 8192, timeoutMs = 3_000,
 ): Promise<string | undefined> {
   return new Promise(resolve => {
     const prepared = prepareSpawn(command, args);
@@ -170,7 +170,7 @@ export async function probe(
       if (process.platform === "win32") killWinProcessTree(child.pid);
       signalChild(child, "SIGKILL");
       resolve(undefined);
-    }, 3_000);
+    }, timeoutMs);
     child.stdout.on("data", chunk => {
       if (stdout.length < outputLimit) stdout += String(chunk).slice(0, outputLimit - stdout.length);
     });

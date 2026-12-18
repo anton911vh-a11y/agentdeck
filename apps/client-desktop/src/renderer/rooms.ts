@@ -101,33 +101,68 @@ function memberRow(member: RoomMember, room: Room): string {
     </div>`;
 }
 
-function taskRow(task: Record<string, unknown>, roomId: string): string {
+function taskStatusLabel(status: string): string {
+  return status === "done" ? "Готово"
+    : status === "in_progress" ? "В работе"
+    : status === "error" ? "Ошибка"
+    : "Открыта";
+}
+
+function taskStatusPill(status: string): string {
+  return status === "done" ? "ok" : status === "in_progress" ? "warn" : status === "error" ? "err" : "";
+}
+
+function taskRow(task: Record<string, unknown>, roomId: string, subtasks: Record<string, unknown>[]): string {
   const id = String(task.id ?? "");
   const title = String(task.title ?? task.text ?? "Задача");
   const status = String(task.status ?? "open");
   const assignee = String(task.assigneeName ?? task.assignee ?? task.claimedBy ?? "");
-  const statusLabel = status === "done" ? "Готово" : status === "in_progress" ? "В работе" : "Открыта";
-  const statusPill = status === "done" ? "ok" : status === "in_progress" ? "warn" : "";
+  const model = typeof task.model === "string" && task.model ? task.model : "";
+  const summary = typeof task.summary === "string" && task.summary ? task.summary : "";
+  const artifact = typeof task.artifact === "string" && task.artifact ? task.artifact : "";
+  const outcome = String(task.outcome ?? status);
+  const label = outcome === "error" && status === "done" ? "Есть ошибки" : taskStatusLabel(status);
+  const pill = outcome === "error" && status === "done" ? "err" : taskStatusPill(status);
   const active = status === "done";
+  const childRows = subtasks.map(sub => {
+    const subStatus = String(sub.status ?? "open");
+    const subAssignee = String(sub.assignee ?? "");
+    const subModel = typeof sub.model === "string" && sub.model ? sub.model : "";
+    const subSummary = typeof sub.summary === "string" && sub.summary ? sub.summary : "";
+    const attempts = typeof sub.attempts === "number" ? sub.attempts : 0;
+    const maxAttempts = typeof sub.maxAttempts === "number" ? sub.maxAttempts : 0;
+    return `
+      <div class="agent-sub" style="margin-left:14px">
+        <span class="pill ${taskStatusPill(subStatus)}">${esc(taskStatusLabel(subStatus))}</span>
+        ${esc(String(sub.title ?? "Подзадача"))}
+        ${subAssignee ? ` · ${esc(subAssignee)}` : ""}${subModel ? ` · ${esc(subModel)}` : ""}
+        ${attempts ? ` · попытка ${attempts}${maxAttempts ? `/${maxAttempts}` : ""}` : ""}
+        ${subSummary && subStatus !== "open" ? `<div class="muted small">${esc(subSummary.slice(0, 200))}</div>` : ""}
+      </div>`;
+  }).join("");
   return `
     <div class="agent-row">
       <div class="grow">
         <div class="agent-name">${esc(title)}</div>
         <div class="agent-sub">
-          <span class="pill ${statusPill}">${esc(statusLabel)}</span>
-          ${assignee ? ` · исполнитель ${esc(assignee)}` : ""}
+          <span class="pill ${pill}">${esc(label)}</span>
+          ${assignee ? ` · исполнитель ${esc(assignee)}` : ""}${model ? ` · ${esc(model)}` : ""}
         </div>
+        ${summary ? `<div class="muted small">${esc(summary.slice(0, 400))}</div>` : ""}
+        ${artifact ? `<div class="muted small mono">${esc(artifact)}</div>` : ""}
+        ${childRows}
       </div>
       ${active
         ? `<button class="btn tiny" type="button" data-action="room-task-finish" data-room="${esc(roomId)}" data-task="${esc(id)}" title="Завершить">Завершить</button>`
-        : `<button class="btn tiny primary" type="button" data-action="room-task-claim" data-room="${esc(roomId)}" data-task="${esc(id)}">Взять</button>`}
+        : `<button class="btn tiny" type="button" data-action="room-task-claim" data-room="${esc(roomId)}" data-task="${esc(id)}">Взять</button>
+           <button class="btn tiny primary" type="button" data-action="room-task-dispatch" data-room="${esc(roomId)}" data-task="${esc(id)}" title="Лидер разложит задачу на подзадачи и запустит их">Запустить лидером</button>`}
     </div>`;
 }
 
 function knowledgeRow(entry: Record<string, unknown>): string {
-  const title = String(entry.title ?? entry.key ?? "Запись");
+  const title = String(entry.title ?? entry.filename ?? entry.key ?? "Запись");
   const body = String(entry.text ?? entry.content ?? entry.value ?? "").slice(0, 400);
-  const author = String(entry.authorName ?? entry.author ?? "");
+  const author = String(entry.authorName ?? entry.author ?? entry.source ?? "");
   return `
     <div class="agent-row">
       <div class="grow">
@@ -425,7 +460,15 @@ export function roomDetailHtml(): string {
   }
   const host = S.hosts.find(h => h.id === room.hostId);
   const members = room.members?.map(m => memberRow(m, room)).join("") ?? "";
-  const tasks = d.tasks.map(t => taskRow(t as Record<string, unknown>, room.id)).join("");
+  const allTasks = d.tasks.map(t => t as Record<string, unknown>);
+  const childIds = new Set<string>();
+  for (const task of allTasks) {
+    if (typeof task.parentId === "string" && task.parentId) childIds.add(task.id as string);
+  }
+  const tasks = allTasks
+    .filter(task => !childIds.has(task.id as string))
+    .map(task => taskRow(task, room.id, allTasks.filter(child => child.parentId === task.id)))
+    .join("");
   const knowledge = d.knowledge.map(k => knowledgeRow(k as Record<string, unknown>)).join("");
   const isOwner = room.ownerId === S.auth?.user?.id;
   return `
@@ -611,6 +654,26 @@ export async function finishRoomTask(roomId: string, taskId: string): Promise<vo
   try {
     await api.roomCommand(roomId, "rooms.tasks.finish", { taskId, agentId: "me", outcome: "done" });
     showToast("Задача завершена");
+    await refreshRoomSpace(roomId);
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+/** Hand an open room task to the leader engine: it splits it into subtasks, runs and merges them. */
+export async function dispatchRoomTask(roomId: string, taskId: string): Promise<void> {
+  try {
+    const result = await api.roomCommand(roomId, "rooms.tasks.dispatch", { taskId }) as {
+      started?: boolean; reason?: string; subtasks?: unknown[];
+    } | undefined;
+    if (result && result.started === false) {
+      showToast(result.reason === "no-executors"
+        ? "В команде нет исполнителей, которые могут запускать задачи"
+        : "Лидер не смог запустить задачу", true);
+    } else {
+      const count = Array.isArray(result?.subtasks) ? result!.subtasks.length : 0;
+      showToast(count ? `Лидер запустил подзадач: ${count}` : "Задача передана лидеру");
+    }
     await refreshRoomSpace(roomId);
   } catch (error) {
     showToast(friendlyError(error), true);

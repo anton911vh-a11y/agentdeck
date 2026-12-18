@@ -18,6 +18,7 @@ import {
 import { Notifier } from "./notify.ts";
 import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host } from "./store.ts";
+import { LeaderEngine, type LeaderStartResult, type LeaderTaskSpec } from "./leader.ts";
 import { Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
@@ -42,9 +43,9 @@ export interface RelayOptions {
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.30";
+const APP_VERSION = process.env.APP_VERSION || "0.0.31";
 const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
-const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 30;
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 31;
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -132,6 +133,27 @@ function parseTrustedProxies(value: string | undefined): string[] {
   return entries.length ? entries : DEFAULT_TRUSTED_PROXIES;
 }
 
+function leaderTaskInput(task: Record<string, unknown>, overrides: Record<string, unknown>): LeaderTaskSpec | undefined {
+  const id = typeof task.taskId === "string" ? task.taskId
+    : typeof task.id === "string" ? task.id
+    : typeof overrides.taskId === "string" ? overrides.taskId : "";
+  if (!id) return undefined;
+  const title = (typeof task.title === "string" && task.title.trim() ? task.title
+    : typeof overrides.title === "string" && overrides.title.trim() ? overrides.title
+    : typeof task.prompt === "string" && task.prompt.trim() ? task.prompt
+    : typeof overrides.prompt === "string" ? overrides.prompt : "").trim();
+  if (!title) return undefined;
+  const prompt = typeof task.prompt === "string" && task.prompt.trim() ? task.prompt
+    : typeof overrides.prompt === "string" && overrides.prompt.trim() ? overrides.prompt : undefined;
+  const assignee = typeof task.assignee === "string" && task.assignee.trim() ? task.assignee.trim()
+    : typeof overrides.assignee === "string" && overrides.assignee.trim() ? overrides.assignee.trim() : undefined;
+  const maxAttempts = typeof overrides.maxAttempts === "number" && Number.isFinite(overrides.maxAttempts)
+    ? overrides.maxAttempts
+    : typeof task.maxAttempts === "number" && Number.isFinite(task.maxAttempts) ? task.maxAttempts : undefined;
+  const subtasks = overrides.subtasks !== undefined ? overrides.subtasks : task.subtasks;
+  return { id, title, prompt, subtasks, maxAttempts, assignee };
+}
+
 export async function createRelayServer(options: RelayOptions) {
   const bindHost = options.host ?? "127.0.0.1";
   const trustedProxies = options.trustedProxies ?? parseTrustedProxies(process.env.TRUSTED_PROXIES);
@@ -188,6 +210,33 @@ export async function createRelayServer(options: RelayOptions) {
     const tunnel = connected(hostId);
     log(`Host ${hostId} command ${cmd}`);
     return tunnel.command(cmd, payload);
+  };
+  const leader = new LeaderEngine({
+    room: roomId => store.snapshot.rooms.find(room => room.id === roomId),
+    hosts: () => store.snapshot.hosts.map(host => ({
+      id: host.id,
+      online: Boolean(tunnels.get(host.id)?.online),
+      agents: host.agents,
+    })),
+    roomCommand: (roomId, cmd, payload) => {
+      const room = store.snapshot.rooms.find(row => row.id === roomId);
+      if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
+      const roomHost = store.snapshot.hosts.find(row => row.id === room.hostId);
+      if (!roomHost) throw new ApiError(403, "forbidden", "Компьютер комнаты недоступен");
+      return command(room.hostId, cmd, { ...payload, roomId });
+    },
+    createTask: async (hostId, agentId, prompt, cwd) => {
+      const host = store.snapshot.hosts.find(row => row.id === hostId);
+      if (!host) throw agentError("Компьютер исполнителя не найден");
+      return tasks.create(hostId, agentId, connected(hostId), prompt, cwd);
+    },
+    taskStatus: (_hostId, taskId) => tasks.get(taskId)?.status,
+    taskOutput: (hostId, taskId) => tasks.output(hostId, taskId),
+    log: (message, error) => log(message, error),
+  });
+  tasks.onFinished = (hostId, taskId, status) => {
+    void leader.onTaskFinished(hostId, taskId, status)
+      .catch(error => log(`Leader task finished hook failed: ${error instanceof Error ? error.message : String(error)}`, true));
   };
   const sameOrigin = (req: IncomingMessage) => {
     if (req.headers.origin !== origin!.origin) throw new ApiError(403, "forbidden", "Origin does not match the relay");
@@ -693,7 +742,19 @@ export async function createRelayServer(options: RelayOptions) {
       if (suffix === "tasks" && method === "POST") {
         const { room, roomCommand } = roomService(roomId);
         const body = await readBody(req);
-        return json(res, 201, await roomCommand("rooms.tasks.create", body));
+        const created = asObject(await roomCommand("rooms.tasks.create", body));
+        if (typeof created.taskId === "string" && created.taskId && body.dispatch !== false) {
+          const input = leaderTaskInput(created, body);
+          if (input) {
+            try {
+              const result = await leader.start(room, input);
+              return json(res, 201, { ...created, leader: result });
+            } catch (error) {
+              log(`Leader start failed: ${error instanceof Error ? error.message : String(error)}`, true);
+            }
+          }
+        }
+        return json(res, 201, created);
       }
       if (suffix === "knowledge" && method === "GET") {
         const { roomCommand } = roomService(roomId);
@@ -704,8 +765,25 @@ export async function createRelayServer(options: RelayOptions) {
         if (!taskPath) throw notFound();
         const taskId = decodeURIComponent(taskPath[1]);
         const action = taskPath[2];
+        const { room, roomCommand } = roomService(roomId);
+        if (action === "dispatch" && method === "POST") {
+          const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
+          const task = asObject(await roomCommand("rooms.tasks.get", { taskId }));
+          if (typeof task.id !== "string" || !task.id) throw notFound();
+          const input = leaderTaskInput(task, body);
+          if (!input) throw badRequest("Invalid task");
+          const result = await leader.start(room, input);
+          if (!result.started) {
+            const message = result.reason === "no-executors"
+              ? "В команде комнаты нет исполнителей, способных запускать задачи (exec)"
+              : result.reason === "already-running"
+                ? "Задача уже выполняется лидером"
+                : `Движок лидера не запущен: ${result.reason ?? "неизвестная причина"}`;
+            throw new ApiError(409, "conflict", message);
+          }
+          return json(res, 200, result);
+        }
         if (!action || method !== "POST" || !ROOM_TASK_ACTIONS.has(action)) throw notFound();
-        const { roomCommand } = roomService(roomId);
         if (action === "claim") {
           return json(res, 200, await roomCommand("rooms.tasks.claim", { taskId }));
         }
