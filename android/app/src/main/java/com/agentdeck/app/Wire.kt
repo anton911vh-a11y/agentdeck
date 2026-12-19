@@ -52,6 +52,8 @@ internal fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitiv
     val version: String? = null, val lastError: String? = null, val cwd: String? = null,
     val allowedWorkspaces: List<String>? = null, val command: String? = null, val args: List<String>? = null,
 )
+internal fun List<Agent>.agentOrNull(agentId: String): Agent? = firstOrNull { it.id == agentId }
+
 @Serializable internal data class Host(
     val id: String, val name: String, val platform: String = "", val version: String = "",
     val online: Boolean = false, val agents: List<Agent> = emptyList(),

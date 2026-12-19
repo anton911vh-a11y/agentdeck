@@ -185,4 +185,14 @@ class ChatCatalogTest {
         assertTrue(nginx.contains("proxy_pass http://127.0.0.1:8788;"))
         assertTrue(buildSystemdUnit("/opt/agentdeck/node/bin/node", 8788).contains("PORT=8788"))
     }
+    @Test fun findsExecOnlyHarnessByIdForDirectTaskNavigation() {
+        val agents = listOf(
+            Agent("zcode", "ZCode", "exec", capabilities = Capabilities(exec = true)),
+            Agent("codex", "Codex", "exec", capabilities = Capabilities(exec = true)),
+        )
+        assertEquals("zcode", agents.agentOrNull("zcode")?.id)
+        assertEquals("codex", agents.agentOrNull("codex")?.id)
+        assertNull(agents.agentOrNull("missing"))
+    }
+
 }

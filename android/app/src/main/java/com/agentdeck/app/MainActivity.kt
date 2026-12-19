@@ -262,10 +262,24 @@ private fun NavHostController.openTab(route: String) = navigate(route) {
 private fun agentFromHost(
     nav: NavHostController, destination: NavBackStackEntry, container: AppContainer, host: String, agentId: String,
 ): Agent? {
-    val entry = remember(destination) { nav.getBackStackEntry("host/${Uri.encode(host)}") }
-    val vm: AgentsViewModel = viewModel(viewModelStoreOwner = entry,
-        factory = viewModelFactory { initializer { AgentsViewModel(container.relay, host) } })
-    return vm.agents.observe().firstOrNull { it.id == agentId }
+    // Opened from the host screen: reuse its directory ViewModel.
+    val entry = remember(destination) {
+        runCatching { nav.getBackStackEntry("host/${Uri.encode(host)}") }.getOrNull()
+    }
+    if (entry != null) {
+        val vm: AgentsViewModel = viewModel(viewModelStoreOwner = entry,
+            factory = viewModelFactory { initializer { AgentsViewModel(container.relay, host) } })
+        return vm.agents.observe().firstOrNull { it.id == agentId }
+    }
+    // Opened directly (for example from the drawer): there is no host back-stack entry,
+    // so load the agent list from the relay instead of crashing.
+    val agent by produceState<Agent?>(initialValue = null, host, agentId) {
+        value = runCatching {
+            val response = container.relay.request("GET", "/v1/hosts/${segment(host)}/agents")
+            response["agents"].decode<List<Agent>>().agentOrNull(agentId)
+        }.getOrNull()
+    }
+    return agent
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
