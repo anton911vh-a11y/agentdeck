@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
@@ -24,6 +25,14 @@ export async function discoverAntigravity(
     return findExecutable("agy", [], "win32");
   }
   return (await findExecutable(join(home, ".gemini", "bin", "agy"))) ?? findExecutable("agy");
+}
+
+export function antigravityAcpArgs(home: string = homedir()): string[] {
+  // Share the desktop Antigravity app's conversation store (~/.gemini/antigravity)
+  // when present, so chats started from Android/Desktop appear in the desktop app.
+  return existsSync(join(home, ".gemini", "antigravity"))
+    ? ["acp", "--app-data-dir", "antigravity"]
+    : ["acp"];
 }
 
 export async function supportsRemoteControl(command: string): Promise<boolean> {

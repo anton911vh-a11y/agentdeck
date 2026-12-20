@@ -272,6 +272,45 @@ export async function openChat(chatId: string): Promise<void> {
   }
 }
 
+export function openRenameChatModal(chatId: string, currentTitle: string): void {
+  if (!chatId) return;
+  S.labelRenameModal = { targetType: "chat", targetId: chatId, title: currentTitle, busy: false, error: "" };
+  hooks.renderModal();
+}
+
+export function openRenameProjectModal(projectPath: string, currentName: string): void {
+  if (!projectPath) return;
+  S.labelRenameModal = { targetType: "project", targetId: projectPath, title: currentName, busy: false, error: "" };
+  hooks.renderModal();
+}
+
+export async function saveLabelRenameModal(): Promise<void> {
+  const modal = S.labelRenameModal;
+  if (!modal || modal.busy) return;
+  modal.busy = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    const clean = modal.title.trim();
+    if (modal.targetType === "chat") {
+      await rpc("x/chats/rename", { chatId: modal.targetId, title: clean });
+      if (S.room && S.room.sessionId === modal.targetId && clean) {
+        S.room.title = clean;
+      }
+      S.chats = S.chats.map(c => (c.id === modal.targetId && clean ? { ...c, title: clean } : c));
+    } else {
+      await rpc("x/projects/rename", { projectPath: modal.targetId, title: clean });
+    }
+    S.labelRenameModal = null;
+    hooks.renderModal();
+    await refreshChats(false);
+  } catch (error) {
+    modal.busy = false;
+    modal.error = friendlyError(error);
+    hooks.renderModal();
+  }
+}
+
 export async function refreshCurrentRoom(): Promise<void> {
   if (!S.room) return;
   const sessionId = S.room.sessionId;

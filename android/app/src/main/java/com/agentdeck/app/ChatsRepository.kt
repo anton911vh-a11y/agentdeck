@@ -196,6 +196,14 @@ internal class ChatsRepository(private val relay: Relay) {
         peer.request("x/chats/takeover", fields("chatId" to id), timeout = 120_000, onResult = { apply(chatSnapshot(it)) })
     }
 
+    suspend fun renameChat(peer: AcpPeer, chatId: String, title: String) {
+        peer.request("x/chats/rename", fields("chatId" to chatId, "title" to title))
+    }
+
+    suspend fun renameProject(peer: AcpPeer, projectPath: String, title: String) {
+        peer.request("x/projects/rename", fields("projectPath" to projectPath, "title" to title))
+    }
+
     suspend fun create(peer: AcpPeer, cwd: String, model: String?, apply: (ChatSnapshot) -> Unit) {
         peer.request("x/chats/new", buildJsonObject {
             put("cwd", cwd)

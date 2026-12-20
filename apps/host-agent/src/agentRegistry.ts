@@ -1,7 +1,7 @@
 import type { AgentConfig, AgentInfo, AgentStatus } from "@agentdeck/protocol";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
-import { discoverAntigravity, supportsRemoteControl } from "./antigravityAgent.ts";
+import { antigravityAcpArgs, discoverAntigravity, supportsRemoteControl } from "./antigravityAgent.ts";
 import { discoverDsh, dshAcpArgs, dshBaseArgs, dshEnvironment } from "./dshAgent.ts";
 import { discoverOpencode } from "./opencodeAgent.ts";
 import { discoverMultiTool } from "./multitoolAgent.ts";
@@ -35,7 +35,7 @@ function extraDirsFor(id: string): string[] {
 export async function discoverAgents(): Promise<Agent[]> {
   const candidates = [
     { id: "dsh", name: "DeepSeek Harness", kind: "acp", command: discoverDsh(), args: ["--profile", "acp"] },
-    { id: "antigravity", name: "Antigravity", kind: "acp", command: discoverAntigravity(), args: ["acp"] },
+    { id: "antigravity", name: "Antigravity", kind: "acp", command: discoverAntigravity(), args: antigravityAcpArgs() },
     { id: "opencode", name: "OpenCode", kind: "acp", command: discoverOpencode(), args: ["acp"] },
     { id: "multitool", name: "MultiTool", kind: "exec" as const, command: discoverMultiTool(), args: [] },
     { id: "zcode", name: "ZCode", kind: "exec" as const, command: discoverZcode(), args: [] },
@@ -61,7 +61,7 @@ export async function discoverAgents(): Promise<Agent[]> {
       ? discovered.args : undefined;
     const args = candidate.id === "dsh" ? [...dshBaseArgs(command), ...(await dshAcpArgs(command))]
       : resolvedArgs ?? [...candidate.args];
-    const supportsChat = candidate.kind === "acp" || candidate.id === "codex" || candidate.id === "claude" || candidate.id === "multitool";
+    const supportsChat = candidate.kind === "acp" || candidate.id === "codex" || candidate.id === "claude" || candidate.id === "multitool" || candidate.id === "zcode";
     const agent: Agent = {
       info: {
         id: candidate.id, name: candidate.name, kind: candidate.kind, status: "stopped",

@@ -162,8 +162,14 @@ function chatListHtml(): string {
   }
   return S.chats.map(chat => `
     <div class="chat-item ${S.room?.sessionId === chat.id ? "active" : ""}" data-action="open-chat" data-id="${esc(chat.id)}">
-      <b>${esc(chat.title || "Без названия")}</b>
-      <small>${esc(chat.project || chat.cwd || "")}</small>
+      <div class="row between" style="gap:6px;flex-wrap:nowrap">
+        <b style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(chat.title || "Без названия")}</b>
+        <button class="icon-btn" type="button" data-action="rename-chat-open" data-id="${esc(chat.id)}" data-title="${esc(chat.title || "")}" title="Переименовать чат" style="font-size:12px;padding:0 4px">✎</button>
+      </div>
+      <div class="row between" style="gap:6px;flex-wrap:nowrap">
+        <small style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(chat.project || chat.cwd || "")}</small>
+        ${chat.cwd ? `<button class="icon-btn" type="button" data-action="rename-project-open" data-path="${esc(chat.cwd)}" data-title="${esc(chat.project || "")}" title="Переименовать проект" style="font-size:11px;padding:0 4px">✎</button>` : ""}
+      </div>
       <div class="meta">
         ${chat.model ? `<span class="pill blue">${esc(chat.model)}</span>` : ""}
         <span class="pill">${esc(agentKindLabel(chat.source || ""))}</span>
@@ -244,7 +250,8 @@ function roomHtml(hostId: string): string {
     <div class="chat-main-head">
       <button class="btn tiny" type="button" data-action="back-list" title="К списку чатов">‹</button>
       <div class="title">${esc(room.title || "Чат")}</div>
-      ${room.cwd ? `<span class="muted small mono" title="${esc(room.cwd)}" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(room.cwd)}</span>` : ""}
+      <button class="btn tiny" type="button" data-action="rename-chat-open" data-id="${esc(room.sessionId)}" data-title="${esc(room.title || "")}" title="Переименовать чат">✎</button>
+      ${room.cwd ? `<span class="muted small mono" title="${esc(room.cwd)}" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(room.cwd)}</span><button class="btn tiny" type="button" data-action="rename-project-open" data-path="${esc(room.cwd)}" data-title="" title="Переименовать проект">✎</button>` : ""}
       ${room.permissionMode ? `<span class="pill">${esc(room.permissionMode)}</span>` : ""}
       ${quotaBadgeHtml()}
       <span class="grow"></span>

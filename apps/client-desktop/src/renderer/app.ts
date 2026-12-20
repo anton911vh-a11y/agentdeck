@@ -409,6 +409,12 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "open-chat":
       await Chat.openChat(dataset.id || "");
       break;
+    case "rename-chat-open":
+      Chat.openRenameChatModal(dataset.id || "", dataset.title || "");
+      break;
+    case "rename-project-open":
+      Chat.openRenameProjectModal(dataset.path || "", dataset.title || "");
+      break;
     case "new-chat-open":
       await Chat.openNewChatModal();
       break;
@@ -546,6 +552,7 @@ function bindEvents(): void {
       case "room-kb-title": if (S.roomKnowledgeModal) S.roomKnowledgeModal.title = value; break;
       case "room-kb-content": if (S.roomKnowledgeModal) S.roomKnowledgeModal.content = value; break;
       case "rename-input": if (S.renameModal) S.renameModal.name = value; break;
+      case "label-rename-input": if (S.labelRenameModal) S.labelRenameModal.title = value; break;
       case "newchat-cwd": if (S.newChatModal) S.newChatModal.cwd = value; break;
       case "agent-name": if (S.addAgentModal) S.addAgentModal.name = value; break;
       case "agent-command": if (S.addAgentModal) S.addAgentModal.command = value; break;
@@ -562,6 +569,7 @@ function bindEvents(): void {
     event.preventDefault();
     if (name === "auth") void Auth.submitAuth(S.authMode === "register");
     else if (name === "rename") void Hosts.saveRenameModal();
+    else if (name === "label-rename") void Chat.saveLabelRenameModal();
     else if (name === "newchat") void Chat.submitNewChat();
     else if (name === "add-agent") void Hosts.saveAgentModal();
   });
@@ -569,7 +577,7 @@ function bindEvents(): void {
   document.addEventListener("keydown", event => {
     const target = event.target as HTMLElement;
     if (event.key === "Escape") {
-      if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
+      if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.labelRenameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
         || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal || S.roomKnowledgeModal || S.roomTeamModal) {
         closeModal();
       }

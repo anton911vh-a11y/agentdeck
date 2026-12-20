@@ -74,6 +74,12 @@ export interface AgentPrefs {
     defaultEffort?: string;
     autoContinueOnLimit?: boolean;
   };
+  zcode?: {
+    permissionMode?: PermissionMode;
+    autoApproveAll?: boolean;
+    defaultModel?: string;
+    autoContinueOnLimit?: boolean;
+  };
 }
 
 export interface StoredAgent extends AgentConfig {

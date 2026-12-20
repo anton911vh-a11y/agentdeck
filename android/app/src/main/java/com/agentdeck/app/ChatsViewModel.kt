@@ -412,6 +412,44 @@ internal class ChatsViewModel(
         }
     }
 
+    fun renameChat(chatId: String, title: String) {
+        val active = readyLink() ?: return
+        val clean = title.trim()
+        act(active) {
+            repository.renameChat(active.peer, chatId, clean)
+            mutable.update { state ->
+                val updatedRoom = state.room?.let { room ->
+                    if (room.chatId == chatId || room.sessionId == chatId) {
+                        room.copy(title = clean.ifBlank { room.title })
+                    } else room
+                }
+                val updatedChats = state.chats?.map { chat ->
+                    if (chat.id == chatId) chat.copy(title = clean.ifBlank { chat.title }) else chat
+                }
+                state.copy(room = updatedRoom, chats = updatedChats)
+            }
+            loadList(active)
+        }
+    }
+
+    fun renameProject(projectPath: String, title: String) {
+        val active = readyLink() ?: return
+        val clean = title.trim()
+        val key = workspaceGroupingKey(workspaceKey(projectPath))
+        act(active) {
+            repository.renameProject(active.peer, projectPath, clean)
+            mutable.update { state ->
+                val updatedChats = state.chats?.map { chat ->
+                    if (workspaceGroupingKey(chat.workspaceId) == key) {
+                        chat.copy(project = clean.ifBlank { null })
+                    } else chat
+                }
+                state.copy(chats = updatedChats)
+            }
+            loadList(active)
+        }
+    }
+
     fun create(agent: ChatAgentKey, cwd: String, model: String?) {
         if (agent != target.value || cwd.isBlank()) return
         val active = readyLink() ?: return

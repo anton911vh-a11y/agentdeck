@@ -219,6 +219,14 @@ export interface AddAgentModalState {
   error: string;
 }
 
+export interface LabelRenameModalState {
+  targetType: "chat" | "project";
+  targetId: string;
+  title: string;
+  busy: boolean;
+  error: string;
+}
+
 export interface State {
   boot: BootstrapData | null;
   auth: AuthState | null;
@@ -294,6 +302,7 @@ export interface State {
   deleteAgentModal: DeleteAgentModalState | null;
   newChatModal: NewChatModalState | null;
   addAgentModal: AddAgentModalState | null;
+  labelRenameModal: LabelRenameModalState | null;
 }
 
 export const S: State = {
@@ -371,6 +380,7 @@ export const S: State = {
   deleteAgentModal: null,
   newChatModal: null,
   addAgentModal: null,
+  labelRenameModal: null,
 };
 
 export const hooks = {

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -111,6 +112,32 @@ internal fun DeckDrawer(
         }
     }
     val history = ChatHistory(projects, selected, matches, query) { query = it }
+    var renameChatTarget by remember { mutableStateOf<ChatSummary?>(null) }
+    var renameProjectTarget by remember { mutableStateOf<ChatProject?>(null) }
+    renameChatTarget?.let { target ->
+        RenameLabelDialog(
+            title = "Переименовать чат",
+            initial = target.title,
+            placeholder = "Название чата (пусто — сбросить)",
+            onDismiss = { renameChatTarget = null },
+            onSave = { newTitle ->
+                renameChatTarget = null
+                vm.renameChat(target.id, newTitle)
+            },
+        )
+    }
+    renameProjectTarget?.let { target ->
+        RenameLabelDialog(
+            title = "Переименовать проект",
+            initial = target.name,
+            placeholder = "Название проекта (пусто — сбросить)",
+            onDismiss = { renameProjectTarget = null },
+            onSave = { newTitle ->
+                renameProjectTarget = null
+                vm.renameProject(target.path, newTitle)
+            },
+        )
+    }
     fun closeThen(action: () -> Unit) {
         action()
         scope.launch { drawer.close() }
@@ -209,7 +236,25 @@ internal fun DeckDrawer(
                         (projects.take(3) + listOfNotNull(selected)).distinctBy { it.id }
                     items(shownProjects, key = { "project:${it.id}" }) { project ->
                         DrawerRow(project.name, selected?.id == project.id, leading = { FolderIcon() },
-                            trailing = { SecondaryText(project.chats.size.toString()) }) {
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    SecondaryText(project.chats.size.toString())
+                                    if (project.path.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { renameProjectTarget = project },
+                                            enabled = state.online && !state.busy,
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Edit,
+                                                contentDescription = "Переименовать проект",
+                                                modifier = Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }) {
                             closeThen { projectId = project.id; vm.backToList(); openChats() }
                         }
                     }
@@ -230,7 +275,13 @@ internal fun DeckDrawer(
                             })
                         }
                     }
-                    groupedHistory(matches, compact = true, enabled = state.online && !state.busy && !state.prompting) { chat ->
+                    groupedHistory(
+                        projects = matches,
+                        compact = true,
+                        enabled = state.online && !state.busy && !state.prompting,
+                        onRenameChat = { renameChatTarget = it },
+                        onRenameProject = { renameProjectTarget = it },
+                    ) { chat ->
                         closeThen { vm.open(chat); openChats() }
                     }
                 }

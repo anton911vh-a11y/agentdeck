@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
@@ -109,7 +110,33 @@ private fun ChatDirectoryScreen(
     val liveDirectoryError by rememberUpdatedState(directoryError)
     val list = key(state.selected) { rememberLazyListState() }
     val focus = LocalFocusManager.current
+    var renameChatTarget by remember { mutableStateOf<ChatSummary?>(null) }
+    var renameProjectTarget by remember { mutableStateOf<ChatProject?>(null) }
     LaunchedEffect(history.query, history.selectedProject?.id) { list.scrollToItem(0) }
+    renameChatTarget?.let { target ->
+        RenameLabelDialog(
+            title = "Переименовать чат",
+            initial = target.title,
+            placeholder = "Название чата (пусто — сбросить)",
+            onDismiss = { renameChatTarget = null },
+            onSave = { newTitle ->
+                renameChatTarget = null
+                vm.renameChat(target.id, newTitle)
+            },
+        )
+    }
+    renameProjectTarget?.let { target ->
+        RenameLabelDialog(
+            title = "Переименовать проект",
+            initial = target.name,
+            placeholder = "Название проекта (пусто — сбросить)",
+            onDismiss = { renameProjectTarget = null },
+            onSave = { newTitle ->
+                renameProjectTarget = null
+                vm.renameProject(target.path, newTitle)
+            },
+        )
+    }
 
     val hostBadge = state.activeHost?.name?.let { "$it · " }.orEmpty()
     Frame(history.selectedProject?.name ?: "$hostBadge${state.agent?.appName ?: "Чаты"}", openDrawer = {
@@ -164,7 +191,13 @@ private fun ChatDirectoryScreen(
                             liveState.chats != null && liveHistory.matches.isEmpty() -> ListNotice("Чаты не найдены")
                         }
                     }
-                    groupedHistory(liveHistory.matches, compact = false, enabled = liveState.online && !liveState.busy) { chat ->
+                    groupedHistory(
+                        projects = liveHistory.matches,
+                        compact = false,
+                        enabled = liveState.online && !liveState.busy,
+                        onRenameChat = { renameChatTarget = it },
+                        onRenameProject = { renameProjectTarget = it },
+                    ) { chat ->
                         focus.clearFocus()
                         vm.open(chat)
                     }
@@ -175,7 +208,12 @@ private fun ChatDirectoryScreen(
 }
 
 internal fun LazyListScope.groupedHistory(
-    projects: List<ChatProject>, compact: Boolean, enabled: Boolean, open: (ChatSummary) -> Unit,
+    projects: List<ChatProject>,
+    compact: Boolean,
+    enabled: Boolean,
+    onRenameChat: ((ChatSummary) -> Unit)? = null,
+    onRenameProject: ((ChatProject) -> Unit)? = null,
+    open: (ChatSummary) -> Unit,
 ) {
     projects.forEach { project ->
         item(key = "heading:${project.id}") {
@@ -185,8 +223,22 @@ internal fun LazyListScope.groupedHistory(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 FolderIcon()
-                Text(project.name, style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                Text(project.name, Modifier.weight(1f), style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (onRenameProject != null && project.path.isNotBlank()) {
+                    IconButton(
+                        onClick = { onRenameProject(project) },
+                        enabled = enabled,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "Переименовать проект",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
         itemsIndexed(project.chats, key = { _, chat -> "chat:${chat.id}" }) { index, chat ->
@@ -204,17 +256,61 @@ internal fun LazyListScope.groupedHistory(
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = if (compact) 40.dp else 57.dp)
                             .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(chat.displayTitle, Modifier.weight(1f),
                             style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                             maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                         chat.time?.let { SecondaryText(relativeChatTime(it)) }
+                        if (onRenameChat != null) {
+                            IconButton(
+                                onClick = { onRenameChat(chat) },
+                                enabled = enabled,
+                                modifier = Modifier.size(if (compact) 24.dp else 30.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Переименовать чат",
+                                    modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun RenameLabelDialog(
+    title: String,
+    initial: String,
+    placeholder: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var value by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                placeholder = { Text(placeholder) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(value) }) { Text("Сохранить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
 }
 
 private fun relativeChatTime(time: Instant, now: Instant = Instant.now()): String {
@@ -342,10 +438,23 @@ private fun ChatRoomScreen(
     var attachMenu by remember { mutableStateOf(false) }
     var optionsSheet by rememberSaveable { mutableStateOf(false) }
     var gitSheet by rememberSaveable { mutableStateOf(false) }
+    var renameChatDialog by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
     var attachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
     var previewAttachment by remember { mutableStateOf<ChatImage?>(null) }
     previewAttachment?.let { img -> FullscreenImageDialog(img) { previewAttachment = null } }
+    if (renameChatDialog) {
+        RenameLabelDialog(
+            title = "Переименовать чат",
+            initial = room.title,
+            placeholder = "Название чата (пусто — сбросить)",
+            onDismiss = { renameChatDialog = false },
+            onSave = { newTitle ->
+                renameChatDialog = false
+                vm.renameChat(room.sessionId ?: room.chatId, newTitle)
+            },
+        )
+    }
     val list = rememberLazyListState()
     val focus = LocalFocusManager.current
     val conversation = state.conversation
@@ -477,6 +586,8 @@ private fun ChatRoomScreen(
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Меню чата") }
                             DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Переименовать чат") }, enabled = state.online && !state.busy,
+                                    onClick = { menu = false; renameChatDialog = true })
                                 DropdownMenuItem(text = { Text("Модель, права и субагенты") }, onClick = { menu = false; optionsSheet = true })
                                 DropdownMenuItem(text = { Text("Изменения Git") }, onClick = { menu = false; vm.loadGitSummary(); gitSheet = true })
                                 DropdownMenuItem(text = { Text("Открыть боковое меню") }, onClick = { menu = false; browseApps() })

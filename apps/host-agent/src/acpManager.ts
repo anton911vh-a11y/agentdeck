@@ -13,6 +13,8 @@ import { DshChats } from "./chats/dshChats.ts";
 import type { AutoContinueManager } from "./chats/autoContinue.ts";
 import { OpencodeChats } from "./chats/opencodeChats.ts";
 import { MultiToolChats } from "./chats/multitoolChats.ts";
+import { ZCodeChats } from "./chats/zcodeChats.ts";
+import { ChatLabelStore } from "./chats/chatLabels.ts";
 import { asArray, asRecord, asText, type ChatProvider, type CustomChatBackend } from "./chats/types.ts";
 import { HostError, validateCwd } from "./util.ts";
 
@@ -72,6 +74,7 @@ export class AcpManager {
   private codexIdleTimer?: NodeJS.Timeout;
   private closing = false;
   private autoContinue?: AutoContinueManager;
+  private readonly labels: ChatLabelStore;
   private readonly busySessions = new Set<string>();
   private readonly busyAt = new Map<string, number>();
   private readonly streamedText = new Map<string, string>();
@@ -85,7 +88,9 @@ export class AcpManager {
     private readonly factory: HubFactory = defaultFactory,
     private readonly onNotification?: (event: AgentNotificationEvent) => void,
     private readonly stopDshWeb?: () => Promise<void> | void,
-  ) {}
+  ) {
+    this.labels = new ChatLabelStore(home);
+  }
 
   updateWorkspaces(workspaces: string[]): void {
     this.workspaces.splice(0, this.workspaces.length, ...workspaces);
@@ -130,7 +135,7 @@ export class AcpManager {
   ): Promise<{ taskId: string }> {
     const resolvedCwd = await validateCwd(cwd, this.workspaces);
     if (this.closing) throw new HostError("host-offline", "Host is shutting down");
-    const usesBackend = (agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool")
+    const usesBackend = (agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool" || agent.info.id === "zcode")
       && agent.info.capabilities.chat === true;
     if (!usesBackend && agent.info.kind !== "acp") {
       throw new HostError("bad-request", `${agent.info.name} не поддерживает запуск задач`);
@@ -244,7 +249,7 @@ export class AcpManager {
   async quota(agent: Agent, force = false): Promise<AgentQuotaInfo | undefined> {
     const id = agent.info.id;
     try {
-      if (id === "codex" || id === "claude" || id === "multitool") {
+      if (id === "codex" || id === "claude" || id === "multitool" || id === "zcode") {
         const opts = await this.customBackend(agent).options?.(force);
         return opts?.quota;
       }
@@ -261,7 +266,7 @@ export class AcpManager {
     this.busyAt.set(key, Date.now());
     this.streamedText.delete(key);
     if (cwd) this.sessionCwds.set(sessionId, cwd);
-    if (id === "codex" || id === "claude" || id === "multitool") {
+    if (id === "codex" || id === "claude" || id === "multitool" || id === "zcode") {
       await this.customBackend(agent).prompt(sessionId, [{ type: "text", text: promptText }]);
       return;
     }
@@ -322,7 +327,7 @@ export class AcpManager {
 
   async open(agent: Agent, channelId: string, send: (frame: TunnelFrame) => void): Promise<void> {
     if (this.closing) throw new HostError("host-offline", "Host is shutting down");
-    const usesBackend = (agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool") && agent.info.capabilities.chat === true;
+    const usesBackend = (agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool" || agent.info.id === "zcode") && agent.info.capabilities.chat === true;
     if (!usesBackend && agent.info.kind !== "acp") throw new HostError("bad-request", "Agent does not support ACP");
     if (this.channels.has(channelId)) throw new HostError("conflict", "ACP channel already exists");
     const binding: Binding = { agentId: agent.info.id, pending: [], ready: false };
@@ -466,6 +471,51 @@ export class AcpManager {
 
     let rpc: Record<string, unknown> | undefined;
     try { rpc = asRecord(JSON.parse(line)); } catch { /* malformed frame is handled below */ }
+    if (rpc?.method === "x/chats/rename" && rpc.id !== undefined) {
+      const params = asRecord(rpc.params);
+      const chatId = asText(params.chatId)?.trim();
+      const title = asText(params.title) ?? "";
+      if (!chatId) {
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "chatId is required" } }));
+      } else {
+        const result = this.labels.renameChat(binding.agentId, chatId, title);
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+      }
+      return;
+    }
+    if (rpc?.method === "x/projects/rename" && rpc.id !== undefined) {
+      const params = asRecord(rpc.params);
+      const projectPath = asText(params.projectPath)?.trim();
+      const title = asText(params.title) ?? "";
+      if (!projectPath) {
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "projectPath is required" } }));
+      } else {
+        const result = this.labels.renameProject(binding.agentId, projectPath, title);
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+      }
+      return;
+    }
+    if (rpc?.method === "x/chats/list" && rpc.id !== undefined && binding.provider) {
+      try {
+        const chats = this.labels.applyToList(binding.agentId, await binding.provider.list());
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { chats } }));
+      } catch (error) {
+        binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } }));
+      }
+      return;
+    }
+    if (rpc?.method === "x/chats/open" && rpc.id !== undefined && binding.provider) {
+      const chatId = asText(asRecord(rpc.params).chatId);
+      if (chatId) {
+        try {
+          const opened = this.labels.applyToOpen(binding.agentId, await binding.provider.open(chatId));
+          binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: opened }));
+        } catch (error) {
+          binding.channel.json(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } }));
+        }
+        return;
+      }
+    }
     if (rpc?.method === "x/chats/auto_continue" && rpc.id !== undefined) {
       await this.handleAutoContinueRpc(binding, rpc);
       return;
@@ -603,7 +653,7 @@ export class AcpManager {
   }
 
   async start(agent: Agent): Promise<void> {
-    if ((agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool") && agent.info.capabilities.chat === true) {
+    if ((agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool" || agent.info.id === "zcode") && agent.info.capabilities.chat === true) {
       await this.customBackend(agent).initialize();
       return;
     }
@@ -677,7 +727,28 @@ export class AcpManager {
     };
 
     let backend!: CustomChatBackend;
-    if (id === "multitool") {
+    if (id === "zcode") {
+      backend = new ZCodeChats({
+        command: agent.command,
+        args: agent.args,
+        cwd: agent.info.cwd,
+        env: agent.env,
+        version: agent.info.version,
+        deckHome: this.home,
+        logger: this.logger,
+        validateCwd: cwd => validateCwd(cwd, this.workspaces),
+        onTurnFinished: (sessionId, stopReason) => {
+          this.onNotification?.({
+            agentId: id,
+            agentName: agent.info.name,
+            kind: stopReason === "error" ? "error" : "done",
+            sessionId,
+            title: stopReason === "error" ? agent.info.name + ": ошибка" : agent.info.name + ": ответ готов",
+          });
+          void this.finishTurn(agent, sessionId, stopReason);
+        },
+      }, emitUpdate(() => backend));
+    } else if (id === "multitool") {
       backend = new MultiToolChats({
         executable: agent.command,
         deckHome: this.home,

@@ -270,6 +270,33 @@ function addAgentModalHtml(): string {
     </div>`;
 }
 
+function labelRenameModalHtml(): string {
+  const modal = S.labelRenameModal;
+  if (!modal) return "";
+  const heading = modal.targetType === "project" ? "Переименовать проект" : "Переименовать чат";
+  const hint = modal.targetType === "project"
+    ? "Оставьте поле пустым, чтобы сбросить название к имени папки."
+    : "Оставьте поле пустым, чтобы вернуть исходное название из харнеса.";
+  return `
+    <div class="modal-backdrop">
+      <form class="modal" data-form="label-rename">
+        <div class="modal-head">
+          <div>
+            <h2>${heading}</h2>
+            <p>${hint}</p>
+          </div>
+          <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
+        </div>
+        <label class="field"><span>Название</span><input id="label-rename-input" data-input="label-rename-input" type="text" value="${esc(modal.title)}" placeholder="Новое название" spellcheck="false" autofocus></label>
+        ${modal.error ? `<div class="error-box">${esc(modal.error)}</div>` : ""}
+        <div class="modal-actions">
+          <button class="btn small" type="button" data-action="close-modal">Отмена</button>
+          <button class="btn small primary" type="submit" ${modal.busy ? "disabled" : ""}>${modal.busy ? "Сохраняем…" : "Сохранить"}</button>
+        </div>
+      </form>
+    </div>`;
+}
+
 export function renderModal(): void {
   const root = document.getElementById("modal-root");
   if (!root) return;
@@ -282,6 +309,7 @@ export function renderModal(): void {
   else if (S.deleteAgentModal) html = deleteAgentModalHtml();
   else if (S.newChatModal) html = newChatModalHtml();
   else if (S.addAgentModal) html = addAgentModalHtml();
+  else if (S.labelRenameModal) html = labelRenameModalHtml();
   else if (S.createRoomModal) html = createRoomModalHtml();
   else if (S.roomInviteModal) html = roomInviteModalHtml();
   else if (S.roomTaskModal) html = roomTaskModalHtml();
@@ -300,6 +328,7 @@ export function closeModal(): void {
   S.deleteAgentModal = null;
   S.newChatModal = null;
   S.addAgentModal = null;
+  S.labelRenameModal = null;
   S.createRoomModal = null;
   S.roomInviteModal = null;
   S.roomTaskModal = null;
