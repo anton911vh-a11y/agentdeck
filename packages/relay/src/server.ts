@@ -45,16 +45,43 @@ export interface RelayOptions {
 interface UiRoute { tunnel: Tunnel; port: number; agentId: string }
 interface UiTicket extends UiRoute { ownerId: string; hostId: string; launchPath: string; expiresAt: string }
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.38";
+const APP_VERSION = process.env.APP_VERSION || "0.0.39";
 const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
-const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 38;
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 39;
 const GITHUB_REPO = "anton911vh-a11y/agentdeck";
 const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const UI_PATH = /^\/ui\/([\w-]+)(\/.*)?$/;
 const HOST_PATH = /^\/v1\/hosts\/([\w-]+)(?:\/(.*))?$/;
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const ROOM_TASK_ACTIONS = new Set(["claim", "finish"]);
+
+function unwrapList(raw: unknown, field: string): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  const obj = asObject(raw);
+  return Array.isArray(obj[field]) ? obj[field] as unknown[] : [];
+}
+
+function safeSourceLabel(raw: string): string {
+  const cleaned = raw
+    .replace(/[^\p{L}\p{N}._ -]+/gu, "-")
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .replace(/[^\p{L}\p{N}]+$/u, "")
+    .slice(0, 64);
+  return cleaned || "member";
+}
+
+function safeKnowledgeFilename(title: string | undefined, explicit: string | undefined): string {
+  const source = (explicit?.trim() || title?.trim() || "").replace(/[/\\]/g, "-");
+  if (!source) return `note-${Date.now()}.md`;
+  let cleaned = source
+    .replace(/[^\p{L}\p{N}._ -]+/gu, "-")
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .replace(/[^\p{L}\p{N}]+$/u, "")
+    .slice(0, 100);
+  if (!cleaned || cleaned === "index.json") cleaned = `note-${Date.now()}`;
+  if (!explicit?.trim() && !/\.(md|txt)$/i.test(cleaned)) cleaned += ".md";
+  return cleaned;
+}
 
 function newCode() {
   const value = Array.from(randomBytes(8), byte => PAIR_ALPHABET[byte & 31]).join("");
@@ -169,7 +196,16 @@ export async function createRelayServer(options: RelayOptions) {
   const tickets = new Map<string, UiTicket>();
   const uiRoutes = new Map<string, UiRoute>();
   const appSockets = new Map<WebSocket, string>();
+  const roomSockets = new Map<string, Set<WebSocket>>();
   const connections = new Set<import("node:net").Socket>();
+  const broadcastRoom = (roomId: string, type: string, detail?: Record<string, unknown>) => {
+    const clients = roomSockets.get(roomId);
+    if (!clients?.size) return;
+    const payload = JSON.stringify({ type, roomId, at: nowIso(), ...(detail ? { detail } : {}) });
+    for (const ws of clients) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(payload);
+    }
+  };
   const requests = new Set<Promise<void>>();
   const wsServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
   let auth: Auth;
@@ -229,11 +265,17 @@ export async function createRelayServer(options: RelayOptions) {
       if (!roomHost) throw new ApiError(403, "forbidden", "Компьютер комнаты недоступен");
       return command(room.hostId, cmd, { ...payload, roomId });
     },
-    createTask: async (hostId, agentId, prompt, cwd) => {
+    createTask: async (hostId, agentId, prompt, cwd, model) => {
       const host = store.snapshot.hosts.find(row => row.id === hostId);
       if (!host) throw agentError("Компьютер исполнителя не найден");
-      return tasks.create(hostId, agentId, connected(hostId), prompt, cwd);
+      return tasks.create(hostId, agentId, connected(hostId), prompt, cwd, model);
     },
+    cancelTask: async (hostId, taskId) => {
+      const task = tasks.get(taskId);
+      if (!task || task.status !== "running") return;
+      try { await command(hostId, "task.cancel", { taskId }); } catch { /* host offline or already done */ }
+    },
+    onRoomEvent: (roomId, type, detail) => broadcastRoom(roomId, type, detail),
     taskStatus: (_hostId, taskId) => tasks.get(taskId)?.status,
     taskOutput: (hostId, taskId) => tasks.output(hostId, taskId),
     loadRuns: () => store.snapshot.leaderRuns,
@@ -732,45 +774,81 @@ export async function createRelayServer(options: RelayOptions) {
       const suffix = roomPath[2];
       if (!suffix) {
         if (method === "GET") return json(res, 200, { room: rooms.get(roomId, user.id) });
-        if (method === "PATCH") return json(res, 200, { room: rooms.rename(roomId, user.id, await readBody(req)) });
-        if (method === "DELETE") { rooms.remove(roomId, user.id); return json(res, 204); }
+        if (method === "PATCH") {
+          const room = rooms.rename(roomId, user.id, await readBody(req));
+          broadcastRoom(roomId, "room.updated");
+          return json(res, 200, { room });
+        }
+        if (method === "DELETE") {
+          rooms.remove(roomId, user.id);
+          const clients = roomSockets.get(roomId);
+          if (clients) {
+            for (const ws of clients) ws.close(1008, "Room deleted");
+            roomSockets.delete(roomId);
+          }
+          return json(res, 204);
+        }
         throw notFound();
       }
       if (suffix === "join" && method === "POST") {
-        return json(res, 200, { room: rooms.join(roomId, user.id, user.displayName, user.email) });
+        const room = rooms.join(roomId, user.id, user.displayName, user.email);
+        broadcastRoom(roomId, "member.updated", { userId: user.id });
+        return json(res, 200, { room });
+      }
+      if (suffix === "invitations/decline" && method === "POST") {
+        rooms.declineInvitation(roomId, user.id);
+        return json(res, 204);
       }
       const hostConsentPath = /^hosts\/([^/]+)\/enable$/.exec(suffix);
-      if (hostConsentPath && method === "POST") {
-        rooms.enableHost(roomId, user.id, decodeURIComponent(hostConsentPath[1]));
-        return json(res, 200, { ok: true, room: rooms.get(roomId, user.id) });
+      if (hostConsentPath) {
+        const targetHostId = decodeURIComponent(hostConsentPath[1]);
+        if (method === "POST") {
+          rooms.enableHost(roomId, user.id, targetHostId);
+          broadcastRoom(roomId, "team.updated", { hostId: targetHostId });
+          return json(res, 200, { ok: true, room: rooms.get(roomId, user.id) });
+        }
+        if (method === "DELETE") {
+          rooms.disableHost(roomId, user.id, targetHostId);
+          broadcastRoom(roomId, "team.updated", { hostId: targetHostId });
+          return json(res, 200, { ok: true, room: rooms.get(roomId, user.id) });
+        }
       }
       if (suffix === "agents" && method === "GET") {
         const { roomCommand } = roomService(roomId);
-        return json(res, 200, await roomCommand("rooms.agents.list", {}));
+        return json(res, 200, { agents: unwrapList(await roomCommand("rooms.agents.list", {}), "agents") });
       }
       if (suffix === "agents/sync" && method === "POST") {
+        rooms.assertCanDispatch(roomId, user.id);
         const { room, roomCommand } = roomService(roomId);
         const roomHost = store.snapshot.hosts.find(row => row.id === room.hostId);
-        const agents = (roomHost?.agents ?? []).map(agent => ({
-          id: agent.id, name: agent.name, kind: agent.kind,
-          capabilities: [
-            ...(agent.capabilities?.acp ? ["acp"] : []),
-            ...(agent.capabilities?.webUi ? ["webui"] : []),
-            ...(agent.capabilities?.exec ? ["exec"] : []),
-            ...(agent.capabilities?.chat ? ["chat"] : []),
-          ],
-        }));
-        return json(res, 200, await roomCommand("rooms.agents.sync", { roomId: room.id, agents }));
+        const synced = await roomCommand("rooms.agents.sync", { roomId: room.id, agents: roomHost?.agents ?? [] });
+        broadcastRoom(roomId, "team.updated");
+        return json(res, 200, { agents: unwrapList(synced, "agents") });
       }
-      if (suffix === "leave" && method === "POST") { rooms.leave(roomId, user.id); return json(res, 204); }
+      if (suffix === "leave" && method === "POST") {
+        rooms.leave(roomId, user.id);
+        broadcastRoom(roomId, "member.updated", { userId: user.id });
+        return json(res, 204);
+      }
       if (suffix === "members" && method === "POST") {
         rooms.invite(roomId, user.id, await readBody(req));
+        broadcastRoom(roomId, "member.updated");
         return json(res, 200, { ok: true });
       }
       const memberPath = /^members\/([^/]+)$/.exec(suffix);
-      if (memberPath && method === "DELETE") {
-        rooms.removeMember(roomId, user.id, decodeURIComponent(memberPath[1]));
-        return json(res, 204);
+      if (memberPath) {
+        const targetUserId = decodeURIComponent(memberPath[1]);
+        if (method === "PATCH") {
+          const body = await readBody(req);
+          const room = rooms.setMemberRole(roomId, user.id, targetUserId, body.role);
+          broadcastRoom(roomId, "member.updated", { userId: targetUserId });
+          return json(res, 200, { room });
+        }
+        if (method === "DELETE") {
+          rooms.removeMember(roomId, user.id, targetUserId);
+          broadcastRoom(roomId, "member.updated", { userId: targetUserId });
+          return json(res, 204);
+        }
       }
       if (suffix === "team") {
         if (method === "GET") return json(res, 200, { team: rooms.getTeam(roomId, user.id) });
@@ -781,22 +859,85 @@ export async function createRelayServer(options: RelayOptions) {
             const { roomCommand } = roomService(roomId);
             void roomCommand("rooms.team.set", { team }).catch(() => undefined);
           } catch { /* host offline or not bound */ }
+          broadcastRoom(roomId, "team.updated");
           return json(res, 200, { team });
         }
       }
       if (suffix === "catalog" && method === "GET") {
         return json(res, 200, { catalog: rooms.catalog(roomId, user.id) });
       }
+      if (suffix === "messages") {
+        const { room, roomCommand } = roomService(roomId);
+        if (method === "GET") {
+          const limit = Number(new URLSearchParams(search).get("limit") || 100);
+          return json(res, 200, { messages: unwrapList(await roomCommand("rooms.messages.list", { limit }), "messages") });
+        }
+        if (method === "POST") {
+          const body = await readBody(req);
+          const text = field(body, "text", 16_000).trim();
+          if (!text) throw badRequest("Введите текст сообщения");
+          const member = room.members.find(item => item.userId === user.id);
+          const message = await roomCommand("rooms.messages.post", {
+            authorId: user.id,
+            authorName: user.displayName || user.email,
+            authorRole: member?.role ?? "member",
+            kind: "user",
+            text,
+            ...(typeof body.taskId === "string" && body.taskId.trim() ? { taskId: body.taskId.trim() } : {}),
+          });
+          broadcastRoom(roomId, "message.created");
+          const mentionsLeader = /^@(?:лидер|leader)\b/i.test(text);
+          const shouldDispatch = (body.triggerLeader === true || mentionsLeader) && rooms.canDispatch(roomId, user.id);
+          if (body.triggerLeader === true && !rooms.canDispatch(roomId, user.id)) {
+            throw new ApiError(403, "forbidden", "Только владелец или администратор комнаты может запускать лидера");
+          }
+          if (shouldDispatch) {
+            const taskPrompt = mentionsLeader ? text.replace(/^@(?:лидер|leader)\s*[:,]?\s*/i, "").trim() || text : text;
+            const taskTitle = taskPrompt.split(/\r?\n/)[0].slice(0, 120) || taskPrompt.slice(0, 120);
+            const created = asObject(await roomCommand("rooms.tasks.create", {
+              title: taskTitle,
+              prompt: taskPrompt,
+              createdBy: `user:${user.id}`,
+              createdByName: user.displayName || user.email,
+            }));
+            broadcastRoom(roomId, "task.updated", { taskId: created.taskId });
+            const input = leaderTaskInput(created, { title: taskTitle, prompt: taskPrompt });
+            if (input) {
+              try {
+                const leaderResult = await leader.start(room, { ...input, requestedBy: user.id });
+                return json(res, 201, { message, task: created, leader: leaderResult });
+              } catch (error) {
+                if (error instanceof ApiError) throw error;
+                log(`Leader start from message failed: ${error instanceof Error ? error.message : String(error)}`, true);
+              }
+            }
+            return json(res, 201, { message, task: created });
+          }
+          return json(res, 201, { message });
+        }
+      }
+      if (suffix === "events" && method === "GET") {
+        const { roomCommand } = roomService(roomId);
+        const limit = Number(new URLSearchParams(search).get("limit") || 100);
+        return json(res, 200, { events: unwrapList(await roomCommand("rooms.events.list", { limit }), "events") });
+      }
       if (suffix === "tasks" && method === "GET") {
         const { roomCommand } = roomService(roomId);
-        return json(res, 200, await roomCommand("rooms.tasks.list", {}));
+        return json(res, 200, { tasks: unwrapList(await roomCommand("rooms.tasks.list", {}), "tasks") });
       }
       if (suffix === "tasks" && method === "POST") {
         const { room, roomCommand } = roomService(roomId);
         const body = await readBody(req);
-        if (body.dispatch !== false) rooms.assertCanDispatch(roomId, user.id);
-        const created = asObject(await roomCommand("rooms.tasks.create", body));
-        if (typeof created.taskId === "string" && created.taskId && body.dispatch !== false) {
+        const canDispatch = rooms.canDispatch(roomId, user.id);
+        if (body.dispatch === true && !canDispatch) rooms.assertCanDispatch(roomId, user.id);
+        const shouldDispatch = body.dispatch === true || (body.dispatch === undefined && canDispatch);
+        const created = asObject(await roomCommand("rooms.tasks.create", {
+          ...body,
+          createdBy: `user:${user.id}`,
+          createdByName: user.displayName || user.email,
+        }));
+        broadcastRoom(roomId, "task.updated", { taskId: created.taskId });
+        if (typeof created.taskId === "string" && created.taskId && shouldDispatch) {
           const input = leaderTaskInput(created, body);
           if (input) {
             try {
@@ -810,9 +951,48 @@ export async function createRelayServer(options: RelayOptions) {
         }
         return json(res, 201, created);
       }
-      if (suffix === "knowledge" && method === "GET") {
+      if (suffix === "knowledge") {
         const { roomCommand } = roomService(roomId);
-        return json(res, 200, await roomCommand("rooms.knowledge.list", {}));
+        if (method === "GET") {
+          return json(res, 200, { entries: unwrapList(await roomCommand("rooms.knowledge.list", {}), "entries") });
+        }
+        if (method === "POST") {
+          const body = await readBody(req);
+          const content = typeof body.content === "string" ? body.content : "";
+          const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined;
+          const explicitFile = typeof body.filename === "string" && body.filename.trim() ? body.filename.trim() : undefined;
+          if (!content.trim() && !title) throw badRequest("Укажите заголовок или текст заметки");
+          const filename = safeKnowledgeFilename(title, explicitFile);
+          const source = safeSourceLabel(user.displayName || user.email || user.id);
+          const result = await roomCommand("rooms.knowledge.publish", {
+            filename,
+            ...(title ? { title } : {}),
+            content,
+            source,
+          });
+          broadcastRoom(roomId, "knowledge.updated", { filename });
+          return json(res, 201, result);
+        }
+      }
+      if (suffix && suffix.startsWith("knowledge/")) {
+        const fileMatch = /^knowledge\/([^/]+)$/.exec(suffix);
+        if (!fileMatch) throw notFound();
+        const filename = decodeURIComponent(fileMatch[1]);
+        const { roomCommand } = roomService(roomId);
+        if (method === "GET") {
+          const document = await roomCommand("rooms.knowledge.read", { filename });
+          return json(res, 200, { document });
+        }
+        if (method === "DELETE") {
+          rooms.assertCanDispatch(roomId, user.id);
+          const result = await roomCommand("rooms.knowledge.delete", {
+            filename,
+            source: safeSourceLabel(user.displayName || user.email || user.id),
+          });
+          broadcastRoom(roomId, "knowledge.updated", { filename });
+          return json(res, 200, result);
+        }
+        throw notFound();
       }
       if (suffix && suffix.startsWith("tasks/")) {
         const taskPath = /^tasks\/([^/]+)(?:\/(.+))?$/.exec(suffix);
@@ -820,7 +1000,18 @@ export async function createRelayServer(options: RelayOptions) {
         const taskId = decodeURIComponent(taskPath[1]);
         const action = taskPath[2];
         const { room, roomCommand } = roomService(roomId);
-        if (action === "dispatch" && method === "POST") {
+        if (!action && method === "GET") {
+          const task = await roomCommand("rooms.tasks.get", { taskId });
+          if (!task || typeof asObject(task).id !== "string") throw notFound();
+          const active = leader.activeRelayTask(roomId, taskId);
+          const output = active ? tasks.output(active.hostId, active.relayTaskId) : "";
+          return json(res, 200, {
+            task,
+            ...(active ? { relayTaskId: active.relayTaskId } : {}),
+            ...(output ? { output } : {}),
+          });
+        }
+        if ((action === "dispatch" || action === "retry") && method === "POST") {
           rooms.assertCanDispatch(roomId, user.id);
           const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
           const task = asObject(await roomCommand("rooms.tasks.get", { taskId }));
@@ -830,20 +1021,49 @@ export async function createRelayServer(options: RelayOptions) {
           const result = await leader.start(room, { ...input, requestedBy: user.id });
           if (!result.started) {
             const message = result.reason === "no-executors"
-              ? "В команде комнаты нет исполнителей, способных запускать задачи (exec)"
+              ? "В команде комнаты нет исполнителей, способных запускать задачи"
               : result.reason === "already-running"
                 ? "Задача уже выполняется лидером"
                 : `Движок лидера не запущен: ${result.reason ?? "неизвестная причина"}`;
             throw new ApiError(409, "conflict", message);
           }
+          broadcastRoom(roomId, "task.updated", { taskId });
           return json(res, 200, result);
         }
-        if (!action || method !== "POST" || !ROOM_TASK_ACTIONS.has(action)) throw notFound();
-        if (action === "claim") {
-          return json(res, 200, await roomCommand("rooms.tasks.claim", { taskId }));
+        if (action === "cancel" && method === "POST") {
+          const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
+          const cancelledLeader = await leader.cancel(roomId, taskId);
+          if (cancelledLeader) return json(res, 200, { ok: true, taskId, status: "cancelled" });
+          const result = await roomCommand("rooms.tasks.cancel", {
+            taskId,
+            agentId: `user:${user.id}`,
+            assigneeName: user.displayName || user.email,
+            ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+          });
+          broadcastRoom(roomId, "task.updated", { taskId, status: "cancelled" });
+          return json(res, 200, result);
         }
-        const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
-        return json(res, 200, await roomCommand(`rooms.tasks.${action}`, { taskId, ...body }));
+        if (action === "claim" && method === "POST") {
+          const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
+          const agentId = typeof body.agentId === "string" && body.agentId.trim() ? body.agentId.trim() : `user:${user.id}`;
+          const assigneeName = typeof body.assigneeName === "string" && body.assigneeName.trim()
+            ? body.assigneeName.trim()
+            : (user.displayName || user.email);
+          const result = await roomCommand("rooms.tasks.claim", { taskId, agentId, assigneeName });
+          broadcastRoom(roomId, "task.updated", { taskId });
+          return json(res, 200, result);
+        }
+        if (action === "finish" && method === "POST") {
+          const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
+          const agentId = typeof body.agentId === "string" && body.agentId.trim() ? body.agentId.trim() : `user:${user.id}`;
+          const assigneeName = typeof body.assigneeName === "string" && body.assigneeName.trim()
+            ? body.assigneeName.trim()
+            : (user.displayName || user.email);
+          const result = await roomCommand("rooms.tasks.finish", { ...body, taskId, agentId, assigneeName });
+          broadcastRoom(roomId, "task.updated", { taskId });
+          return json(res, 200, result);
+        }
+        throw notFound();
       }
     }
     const taskPath = /^\/v1\/tasks\/([^/]+)(\/cancel)?$/.exec(pathname);
@@ -927,6 +1147,9 @@ export async function createRelayServer(options: RelayOptions) {
               uiMountBase: uiMountFor(host.id), serverTime: nowIso(),
             });
             log(`Host ${host.id} connected`);
+            setImmediate(() => {
+              if (tunnels.get(host.id) === tunnel) leader.onHostConnected(host.id);
+            });
           }, frame => {
             if (tunnels.get(host.id) === tunnel) hostEvent(host.id, frame);
           }, () => {
@@ -961,7 +1184,8 @@ export async function createRelayServer(options: RelayOptions) {
       }
       const acp = /^\/v1\/acp\/([\w-]+)\/([^/]+)$/.exec(pathname);
       const stream = /^\/v1\/tasks\/([^/]+)\/stream$/.exec(pathname);
-      if (!acp && !stream) throw notFound();
+      const roomStream = /^\/v1\/rooms\/([^/]+)\/stream$/.exec(pathname);
+      if (!acp && !stream && !roomStream) throw notFound();
       const accessToken = bearer(req);
       const sessionAuth = accessToken
         ? auth.authenticate(accessToken, "access")
@@ -977,6 +1201,22 @@ export async function createRelayServer(options: RelayOptions) {
         const tunnel = connected(host.id);
         const agentId = decodeURIComponent(acp[2]);
         upgrade(ws => attachAcp(ws, tunnel, agentId), sessionId);
+      } else if (roomStream) {
+        const roomId = decodeURIComponent(roomStream[1]);
+        rooms.get(roomId, user.id);
+        upgrade(ws => {
+          let clients = roomSockets.get(roomId);
+          if (!clients) {
+            clients = new Set();
+            roomSockets.set(roomId, clients);
+          }
+          clients.add(ws);
+          ws.once("close", () => {
+            clients?.delete(ws);
+            if (clients && !clients.size) roomSockets.delete(roomId);
+          });
+          ws.send(JSON.stringify({ type: "connected", roomId, at: nowIso() }));
+        }, sessionId);
       } else {
         const task = taskFor(stream![1], user.id);
         upgrade(ws => tasks.attach(task, ws), sessionId);

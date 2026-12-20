@@ -300,8 +300,12 @@ function registerIpc(): void {
 
   ipcMain.handle("rooms:list", () => client.listRooms());
   ipcMain.handle("rooms:invitations", () => client.listRoomInvitations());
+  ipcMain.handle("rooms:declineInvitation", (_event, roomId: unknown) =>
+    client.declineRoomInvitation(String(roomId ?? "")));
   ipcMain.handle("rooms:enableHost", (_event, roomId: unknown, hostId: unknown) =>
     client.enableRoomHost(String(roomId ?? ""), String(hostId ?? "")));
+  ipcMain.handle("rooms:disableHost", (_event, roomId: unknown, hostId: unknown) =>
+    client.disableRoomHost(String(roomId ?? ""), String(hostId ?? "")));
   ipcMain.handle("rooms:create", (_event, input: unknown) => {
     const value = input && typeof input === "object" ? input as { name?: unknown; projectPath?: unknown; hostIds?: unknown } : {};
     return client.createRoom({
@@ -313,9 +317,18 @@ function registerIpc(): void {
   ipcMain.handle("rooms:get", (_event, roomId: unknown) => client.getRoom(String(roomId ?? "")));
   ipcMain.handle("rooms:rename", (_event, roomId: unknown, name: unknown) =>
     client.renameRoom(String(roomId ?? ""), String(name ?? "")));
+  ipcMain.handle("rooms:update", (_event, roomId: unknown, patch: unknown) => {
+    const value = patch && typeof patch === "object" ? patch as { name?: unknown; projectPath?: unknown } : {};
+    return client.updateRoom(String(roomId ?? ""), {
+      ...(typeof value.name === "string" ? { name: value.name } : {}),
+      ...(typeof value.projectPath === "string" ? { projectPath: value.projectPath } : {}),
+    });
+  });
   ipcMain.handle("rooms:delete", (_event, roomId: unknown) => client.deleteRoom(String(roomId ?? "")));
   ipcMain.handle("rooms:invite", (_event, roomId: unknown, userId: unknown) =>
     client.inviteRoomMember(String(roomId ?? ""), String(userId ?? "")));
+  ipcMain.handle("rooms:setMemberRole", (_event, roomId: unknown, userId: unknown, role: unknown) =>
+    client.setRoomMemberRole(String(roomId ?? ""), String(userId ?? ""), role === "admin" ? "admin" : "member"));
   ipcMain.handle("rooms:join", (_event, roomId: unknown) => client.joinRoom(String(roomId ?? "")));
   ipcMain.handle("rooms:leave", (_event, roomId: unknown) => client.leaveRoom(String(roomId ?? "")));
   ipcMain.handle("rooms:removeMember", (_event, roomId: unknown, userId: unknown) =>
@@ -329,6 +342,36 @@ function registerIpc(): void {
       ? payload as Record<string, unknown>
       : {};
     return client.roomCommand(String(roomId ?? ""), String(cmd ?? ""), value);
+  });
+  ipcMain.handle("rooms:knowledgeRead", (_event, roomId: unknown, filename: unknown) =>
+    client.readRoomKnowledge(String(roomId ?? ""), String(filename ?? "")));
+  ipcMain.handle("rooms:knowledgePublish", (_event, roomId: unknown, input: unknown) => {
+    const value = input && typeof input === "object" ? input as { title?: unknown; filename?: unknown; content?: unknown } : {};
+    return client.publishRoomKnowledge(String(roomId ?? ""), {
+      ...(typeof value.title === "string" ? { title: value.title } : {}),
+      ...(typeof value.filename === "string" ? { filename: value.filename } : {}),
+      content: typeof value.content === "string" ? value.content : "",
+    });
+  });
+  ipcMain.handle("rooms:knowledgeDelete", (_event, roomId: unknown, filename: unknown) =>
+    client.deleteRoomKnowledge(String(roomId ?? ""), String(filename ?? "")));
+  ipcMain.handle("rooms:messagesList", (_event, roomId: unknown, limit: unknown) =>
+    client.listRoomMessages(String(roomId ?? ""), typeof limit === "number" ? limit : 100));
+  ipcMain.handle("rooms:messagesPost", (_event, roomId: unknown, input: unknown) => {
+    const value = input && typeof input === "object" ? input as { text?: unknown; triggerLeader?: unknown; taskId?: unknown } : {};
+    return client.postRoomMessage(String(roomId ?? ""), {
+      text: typeof value.text === "string" ? value.text : "",
+      ...(value.triggerLeader === true ? { triggerLeader: true } : {}),
+      ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
+    });
+  });
+  ipcMain.handle("rooms:eventsList", (_event, roomId: unknown, limit: unknown) =>
+    client.listRoomEvents(String(roomId ?? ""), typeof limit === "number" ? limit : 100));
+  ipcMain.handle("rooms:streamConnect", (_event, roomId: unknown) => {
+    client.connectRoomStream(String(roomId ?? ""));
+  });
+  ipcMain.handle("rooms:streamDisconnect", () => {
+    client.disconnectRoomStream();
   });
 
   ipcMain.handle("acp:connect", (_event, hostId: unknown, agentId: unknown) => {

@@ -527,12 +527,12 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.38" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.39" });
 
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.38", versionCode: 38, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.39", versionCode: 39, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
@@ -948,7 +948,7 @@ describe("relay API and tunnel", () => {
     expect(checkSubtask).toMatchObject({
       title: "Проверить отчёт", assignee: `agent:${workerHost.hostId}:claude`, model: "claude-sonnet-4.6", status: "in_progress", attempts: 1,
     });
-    // ACP harness is never started via task.create; only exec-capable team actors get subtasks.
+    // Explicitly picked subtasks go to zcode and claude; dsh is not selected for these steps.
     expect(subtasks.some(task => task.assignee === `agent:${roomHost.hostId}:dsh`)).toBe(false);
     const firstWorkerTasks = [...workerTasks.entries()];
     expect(firstWorkerTasks).toHaveLength(2);
@@ -1183,8 +1183,11 @@ describe("relay API and tunnel", () => {
       mode: "manual", leader: friendActor, members: [{ kind: "agent", hostId: friendHost.hostId, agentId: "zcode" }],
     }, owner.accessToken)).status).toBe(200);
 
-    // A member may create a manual task but cannot auto-start it or call dispatch.
-    expect((await env.api(`/v1/rooms/${roomId}/tasks`, "POST", { title: "Manual" }, friendLogin.accessToken)).status).toBe(403);
+    // A member can create an open task without dispatch, but cannot auto-start or call dispatch.
+    const memberOpen = await env.api(`/v1/rooms/${roomId}/tasks`, "POST", { title: "Member open" }, friendLogin.accessToken);
+    expect(memberOpen.status).toBe(201);
+    expect((await body<{ leader?: unknown }>(memberOpen)).leader).toBeUndefined();
+    expect((await env.api(`/v1/rooms/${roomId}/tasks`, "POST", { title: "Forbidden", dispatch: true }, friendLogin.accessToken)).status).toBe(403);
     const manual = await env.api(`/v1/rooms/${roomId}/tasks`, "POST", { title: "Manual", dispatch: false }, friendLogin.accessToken);
     expect(manual.status).toBe(201);
     const manualId = (await body<{ taskId: string }>(manual)).taskId;
@@ -1284,5 +1287,164 @@ describe("relay API and tunnel", () => {
     await vi.waitFor(() => expect(roomState.tasks.get(started.taskId)?.status).toBe("done"), { timeout: 5_000 });
     expect(roomState.knowledge.some(entry => String(entry.filename).includes("summary"))).toBe(true);
   }, 20_000);
+
+  it("wraps bare RoomSpace arrays, enforces roles/consents, supports room CRUD/chat/events and live WS", async () => {
+    const env = await setup({ leaderRetryBaseDelayMs: 10 });
+    const owner = await env.register();
+    const ownerHost = await env.pair(owner.accessToken);
+    const memberRes = await env.api("/v1/admin/users", "POST", { email: "colleague@example.com", displayName: "Colleague" }, owner.accessToken);
+    const member = await body<{ user: { id: string; email: string }; password: string }>(memberRes);
+    const memberLogin = await body<AuthResponse>(await env.api("/v1/auth/login", "POST", { email: member.user.email, password: member.password }));
+    const memberHost = await env.pair(memberLogin.accessToken);
+    const strangerRes = await env.api("/v1/admin/users", "POST", { email: "stranger@example.com", displayName: "Stranger" }, owner.accessToken);
+    const stranger = await body<{ user: { id: string; email: string }; password: string }>(strangerRes);
+    const strangerLogin = await body<AuthResponse>(await env.api("/v1/auth/login", "POST", { email: stranger.user.email, password: stranger.password }));
+
+    const dshAgent = { id: "dsh", name: "DeepSeek Harness", kind: "acp", capabilities: { acp: true, chat: true }, status: "stopped", builtin: true };
+    const claims: Array<Record<string, unknown>> = [];
+    const docs = new Map<string, Record<string, unknown>>();
+    const msgs: Array<Record<string, unknown>> = [];
+    const tasks = new Map<string, Record<string, unknown>>();
+    let seq = 1;
+    await fakeHost(env, ownerHost, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      const p = (frame.payload ?? {}) as Record<string, unknown>;
+      // Intentionally return BARE ARRAYS for list commands just like real RoomSpace does!
+      if (frame.cmd === "rooms.agents.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: [{ id: "dsh" }] });
+      if (frame.cmd === "rooms.tasks.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: [...tasks.values()] });
+      if (frame.cmd === "rooms.tasks.create") {
+        const id = "rtask-" + String(seq++).padStart(6, "0");
+        tasks.set(id, { id, title: p.title, prompt: p.prompt, status: "open" });
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: id, title: p.title } });
+      }
+      if (frame.cmd === "rooms.tasks.claim") {
+        claims.push(p);
+        const t = tasks.get(String(p.taskId));
+        if (t) Object.assign(t, { status: "in_progress", assignee: p.agentId, assigneeName: p.assigneeName });
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { ok: true, taskId: p.taskId } });
+      }
+      if (frame.cmd === "rooms.tasks.cancel") {
+        const t = tasks.get(String(p.taskId));
+        if (t) Object.assign(t, { status: "cancelled", outcome: "cancelled" });
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { ok: true, taskId: p.taskId, status: "cancelled" } });
+      }
+      if (frame.cmd === "rooms.knowledge.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: [...docs.values()] });
+      if (frame.cmd === "rooms.knowledge.publish") {
+        docs.set(String(p.filename), { filename: p.filename, title: p.title, content: p.content, source: p.source, bytes: String(p.content ?? "").length });
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { file: p.filename, source: p.source } });
+      }
+      if (frame.cmd === "rooms.knowledge.read") {
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: docs.get(String(p.filename)) ?? null });
+      }
+      if (frame.cmd === "rooms.knowledge.delete") {
+        docs.delete(String(p.filename));
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { ok: true, file: p.filename } });
+      }
+      if (frame.cmd === "rooms.messages.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: msgs });
+      if (frame.cmd === "rooms.messages.post") {
+        const m = { id: "rmsg-" + msgs.length, ...p, createdAt: Date.now() };
+        msgs.push(m);
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: m });
+      }
+      if (frame.cmd === "rooms.events.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: [{ ts: Date.now(), type: "message.posted", agent: "Owner" }] });
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: {} });
+    }, [dshAgent]);
+    await fakeHost(env, memberHost, () => {}, [dshAgent]);
+
+    const room = (await body<{ room: { id: string } }>(
+      await env.api("/v1/rooms", "POST", { name: "Full room", projectPath: "/work", hostId: ownerHost.hostId }, owner.accessToken),
+    )).room;
+    const roomId = room.id;
+
+    // Invite -> decline -> re-invite -> join.
+    expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: member.user.email }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${roomId}/invitations/decline`, "POST", {}, memberLogin.accessToken)).status).toBe(204);
+    expect((await body<{ invitations: unknown[] }>(await env.api("/v1/rooms/invitations", "GET", undefined, memberLogin.accessToken))).invitations).toHaveLength(0);
+    expect((await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: member.user.id }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${roomId}/join`, "POST", {}, memberLogin.accessToken)).status).toBe(200);
+
+    // Role check on agents/sync and promote/demote member.
+    expect((await env.api(`/v1/rooms/${roomId}/agents/sync`, "POST", {}, memberLogin.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${roomId}/members/${member.user.id}`, "PATCH", { role: "admin" }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${roomId}/members/${member.user.id}`, "PATCH", { role: "member" }, owner.accessToken)).status).toBe(200);
+
+    // Catalog reports consented status accurately.
+    const cat1 = (await body<{ catalog: { users: Array<{ id: string; hosts: Array<{ id: string; consented: boolean }> }> } }>(
+      await env.api(`/v1/rooms/${roomId}/catalog`, "GET", undefined, owner.accessToken),
+    )).catalog;
+    expect(cat1.users.find(u => u.id === owner.user.id)?.hosts[0].consented).toBe(true);
+    expect(cat1.users.find(u => u.id === member.user.id)?.hosts[0].consented).toBe(false);
+
+    // Enable host -> add to team -> leader role persisted -> revoke host removes from team.
+    expect((await env.api(`/v1/rooms/${roomId}/hosts/${memberHost.hostId}/enable`, "POST", {}, memberLogin.accessToken)).status).toBe(200);
+    const savedTeam = (await body<{ team: { members: Array<{ id: string; role?: string }> } }>(
+      await env.api(`/v1/rooms/${roomId}/team`, "POST", {
+        mode: "manual",
+        leader: `agent:${memberHost.hostId}:dsh`,
+        members: [
+          { kind: "agent", hostId: ownerHost.hostId, agentId: "dsh", role: "leader" },
+          { kind: "agent", hostId: memberHost.hostId, agentId: "dsh", role: "member" },
+        ],
+      }, owner.accessToken),
+    )).team;
+    expect(savedTeam.members.find(m => m.id === `agent:${memberHost.hostId}:dsh`)?.role).toBe("leader");
+    expect(savedTeam.members.find(m => m.id === `agent:${ownerHost.hostId}:dsh`)?.role).toBe("member");
+    const fetchedTeam = (await body<{ team: { members: Array<{ id: string; role?: string }> } }>(
+      await env.api(`/v1/rooms/${roomId}/team`, "GET", undefined, owner.accessToken),
+    )).team;
+    expect(fetchedTeam.members.find(m => m.id === `agent:${memberHost.hostId}:dsh`)?.role).toBe("leader");
+    expect((await env.api(`/v1/rooms/${roomId}/hosts/${memberHost.hostId}/enable`, "DELETE", undefined, memberLogin.accessToken)).status).toBe(200);
+    const afterRevoke = (await body<{ team: { members: Array<{ id: string }>; leader?: string } }>(
+      await env.api(`/v1/rooms/${roomId}/team`, "GET", undefined, owner.accessToken),
+    )).team;
+    expect(afterRevoke.members.some(m => m.id.includes(memberHost.hostId))).toBe(false);
+    expect(afterRevoke.leader).toBeUndefined();
+
+    // Bare arrays are wrapped properly as objects.
+    expect((await body<{ agents: unknown[] }>(await env.api(`/v1/rooms/${roomId}/agents`, "GET", undefined, owner.accessToken))).agents).toEqual([{ id: "dsh" }]);
+
+    // Connect live WS as member and reject stranger.
+    const wsUrl = env.relay.url.replace("http://", "ws://") + `/v1/rooms/${roomId}/stream`;
+    const strangerWs = new WebSocket(wsUrl, { headers: { Authorization: `Bearer ${strangerLogin.accessToken}` } });
+    strangerWs.on("error", () => {});
+    const rejected = await new Promise<number>(resolve => {
+      strangerWs.once("unexpected-response", (_req, res) => { res.resume(); resolve(res.statusCode ?? 0); });
+      strangerWs.once("open", () => resolve(200));
+    });
+    expect(rejected).toBe(403);
+    strangerWs.terminate();
+
+    const ws = new WebSocket(wsUrl, { headers: { Authorization: `Bearer ${memberLogin.accessToken}` } });
+    const received: Array<{ type: string }> = [];
+    await new Promise<void>(resolve => {
+      ws.on("message", raw => {
+        received.push(JSON.parse(raw.toString()) as { type: string });
+        if (received.length === 1) resolve();
+      });
+    });
+    expect(received[0].type).toBe("connected");
+
+    // Task claim attribution + cancel + bare array list.
+    const t = await body<{ taskId: string }>(await env.api(`/v1/rooms/${roomId}/tasks`, "POST", { title: "Check claim", dispatch: false }, memberLogin.accessToken));
+    expect((await env.api(`/v1/rooms/${roomId}/tasks/${t.taskId}/claim`, "POST", {}, memberLogin.accessToken)).status).toBe(200);
+    expect(claims[0]).toMatchObject({ agentId: `user:${member.user.id}`, assigneeName: "Colleague" });
+    expect((await env.api(`/v1/rooms/${roomId}/tasks/${t.taskId}/cancel`, "POST", {}, memberLogin.accessToken)).status).toBe(200);
+    expect((await body<{ tasks: Array<{ status: string }> }>(await env.api(`/v1/rooms/${roomId}/tasks`, "GET", undefined, owner.accessToken))).tasks[0].status).toBe("cancelled");
+
+    // Knowledge CRUD + Messages + Events.
+    expect((await env.api(`/v1/rooms/${roomId}/knowledge`, "POST", { title: "Notes", content: "# Notes\nHello" }, memberLogin.accessToken)).status).toBe(201);
+    const kbList = (await body<{ entries: Array<{ filename: string }> }>(await env.api(`/v1/rooms/${roomId}/knowledge`, "GET", undefined, owner.accessToken))).entries;
+    expect(kbList).toHaveLength(1);
+    const kbDoc = (await body<{ document: { content: string } }>(await env.api(`/v1/rooms/${roomId}/knowledge/${encodeURIComponent(kbList[0].filename)}`, "GET", undefined, owner.accessToken))).document;
+    expect(kbDoc.content).toContain("Hello");
+    expect((await env.api(`/v1/rooms/${roomId}/knowledge/${encodeURIComponent(kbList[0].filename)}`, "DELETE", undefined, owner.accessToken)).status).toBe(200);
+
+    expect((await env.api(`/v1/rooms/${roomId}/messages`, "POST", { text: "Привет команде" }, memberLogin.accessToken)).status).toBe(201);
+    expect((await body<{ messages: unknown[] }>(await env.api(`/v1/rooms/${roomId}/messages`, "GET", undefined, owner.accessToken))).messages).toHaveLength(1);
+    expect((await body<{ events: unknown[] }>(await env.api(`/v1/rooms/${roomId}/events`, "GET", undefined, owner.accessToken))).events).toHaveLength(1);
+
+    await vi.waitFor(() => expect(received.some(ev => ev.type === "message.created")).toBe(true));
+    ws.close();
+  });
 
 });

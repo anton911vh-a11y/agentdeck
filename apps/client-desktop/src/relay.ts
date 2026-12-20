@@ -2,7 +2,8 @@ import WebSocket from "ws";
 import type { ProfileStore, SessionTokens } from "./store.ts";
 import type {
   AgentDraft, AgentInfo, AuthState, ChatOpenResult, ChatSummary, ClientEvent, HealthInfo, HostLogs, HostSummary,
-  PairingInfo, Room, RoomInvitationView, RoomTeam, RoomTeamCatalog, TaskInfo, User, WorkspaceBrowseResult,
+  PairingInfo, Room, RoomEvent, RoomInvitationView, RoomKnowledgeDocument, RoomMessage, RoomTeam, RoomTeamCatalog,
+  TaskInfo, User, WorkspaceBrowseResult,
 } from "./shared.ts";
 import { normalizeOrigin } from "./utils.ts";
 
@@ -92,6 +93,12 @@ export class RelayClient {
   private taskAttempts = 0;
   private taskReconnectTimer: NodeJS.Timeout | undefined;
 
+  private roomSocket: WebSocket | undefined;
+  private streamRoomId: string | undefined;
+  private roomStreamClosedByUser = false;
+  private roomStreamAttempts = 0;
+  private roomReconnectTimer: NodeJS.Timeout | undefined;
+
   constructor(private readonly store: ProfileStore, private readonly emitEvent: (event: ClientEvent) => void) {}
 
   authState(): AuthState {
@@ -126,6 +133,7 @@ export class RelayClient {
   private clearCurrent(): void {
     this.disconnectAcp();
     this.stopTaskStream();
+    this.disconnectRoomStream();
     this.origin = "";
     this.accessToken = "";
     this.refreshToken = "";
@@ -265,6 +273,7 @@ export class RelayClient {
     this.user = null;
     this.disconnectAcp();
     this.stopTaskStream();
+    this.disconnectRoomStream();
     this.emitEvent({ type: "session-expired" });
   }
 
@@ -486,8 +495,17 @@ export class RelayClient {
     return Array.isArray(data.invitations) ? data.invitations as RoomInvitationView[] : [];
   }
 
+  async declineRoomInvitation(roomId: string): Promise<void> {
+    await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/invitations/decline`, {});
+  }
+
   async enableRoomHost(roomId: string, hostId: string): Promise<Room> {
     const data = await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/hosts/${encodeURIComponent(hostId)}/enable`);
+    return data.room as Room;
+  }
+
+  async disableRoomHost(roomId: string, hostId: string): Promise<Room> {
+    const data = await this.request("DELETE", `/v1/rooms/${encodeURIComponent(roomId)}/hosts/${encodeURIComponent(hostId)}/enable`);
     return data.room as Room;
   }
 
@@ -506,12 +524,22 @@ export class RelayClient {
     return data.room as Room;
   }
 
+  async updateRoom(roomId: string, patch: { name?: string; projectPath?: string }): Promise<Room> {
+    const data = await this.request("PATCH", `/v1/rooms/${encodeURIComponent(roomId)}`, patch);
+    return data.room as Room;
+  }
+
   async deleteRoom(roomId: string): Promise<void> {
     await this.request("DELETE", `/v1/rooms/${encodeURIComponent(roomId)}`);
   }
 
   async inviteRoomMember(roomId: string, userId: string): Promise<void> {
     await this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/members`, { userId });
+  }
+
+  async setRoomMemberRole(roomId: string, userId: string, role: "admin" | "member"): Promise<Room> {
+    const data = await this.request("PATCH", `/v1/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`, { role });
+    return data.room as Room;
   }
 
   async joinRoom(roomId: string): Promise<Room> {
@@ -554,10 +582,14 @@ export class RelayClient {
       delete body.taskId;
       return this.request("POST", `${base}/tasks/${encodeURIComponent(taskId)}/${action}`, body);
     }
-    if (cmd === "rooms.tasks.dispatch") {
+    if (cmd === "rooms.tasks.dispatch" || cmd === "rooms.tasks.cancel" || cmd === "rooms.tasks.retry") {
+      const action = cmd.slice("rooms.tasks.".length);
       const body: Record<string, unknown> = { ...payload };
       delete body.taskId;
-      return this.request("POST", `${base}/tasks/${encodeURIComponent(taskId)}/dispatch`, body);
+      return this.request("POST", `${base}/tasks/${encodeURIComponent(taskId)}/${action}`, body);
+    }
+    if (cmd === "rooms.tasks.get") {
+      return this.request("GET", `${base}/tasks/${encodeURIComponent(taskId)}`);
     }
     if (cmd === "rooms.tasks.list") {
       const data = await this.request("GET", `${base}/tasks`);
@@ -568,6 +600,90 @@ export class RelayClient {
       return data;
     }
     throw new Error(`Неизвестная комнатная команда ${cmd}`);
+  }
+
+  async readRoomKnowledge(roomId: string, filename: string): Promise<RoomKnowledgeDocument> {
+    const data = await this.request("GET", `/v1/rooms/${encodeURIComponent(roomId)}/knowledge/${encodeURIComponent(filename)}`);
+    return data.document as RoomKnowledgeDocument;
+  }
+
+  async publishRoomKnowledge(roomId: string, input: { title?: string; filename?: string; content: string }): Promise<unknown> {
+    return this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/knowledge`, input);
+  }
+
+  async deleteRoomKnowledge(roomId: string, filename: string): Promise<void> {
+    await this.request("DELETE", `/v1/rooms/${encodeURIComponent(roomId)}/knowledge/${encodeURIComponent(filename)}`);
+  }
+
+  async listRoomMessages(roomId: string, limit = 100): Promise<RoomMessage[]> {
+    const data = await this.request("GET", `/v1/rooms/${encodeURIComponent(roomId)}/messages?limit=${encodeURIComponent(String(limit))}`);
+    return Array.isArray(data.messages) ? data.messages as RoomMessage[] : [];
+  }
+
+  async postRoomMessage(roomId: string, input: { text: string; triggerLeader?: boolean; taskId?: string }): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/rooms/${encodeURIComponent(roomId)}/messages`, input);
+  }
+
+  async listRoomEvents(roomId: string, limit = 100): Promise<RoomEvent[]> {
+    const data = await this.request("GET", `/v1/rooms/${encodeURIComponent(roomId)}/events?limit=${encodeURIComponent(String(limit))}`);
+    return Array.isArray(data.events) ? data.events as RoomEvent[] : [];
+  }
+
+  connectRoomStream(roomId: string): void {
+    if (!roomId || !this.origin || !this.accessToken) return;
+    if (this.streamRoomId === roomId && this.roomSocket && this.roomSocket.readyState <= WebSocket.OPEN) return;
+    this.disconnectRoomStream();
+    this.streamRoomId = roomId;
+    this.roomStreamClosedByUser = false;
+    this.roomStreamAttempts = 0;
+    this.openRoomSocket();
+  }
+
+  private openRoomSocket(): void {
+    const roomId = this.streamRoomId;
+    if (!roomId || !this.origin || !this.accessToken || this.roomStreamClosedByUser) return;
+    const ws = new WebSocket(this.socketUrl(`/v1/rooms/${encodeURIComponent(roomId)}/stream`), {
+      headers: { Authorization: `Bearer ${this.accessToken}` },
+      handshakeTimeout: 20_000,
+      perMessageDeflate: false,
+    });
+    this.roomSocket = ws;
+    ws.on("open", () => {
+      if (this.roomSocket === ws) this.roomStreamAttempts = 0;
+    });
+    ws.on("message", (data, isBinary) => {
+      if (isBinary || this.roomSocket !== ws) return;
+      try {
+        const event = asRecord(JSON.parse(data.toString()));
+        this.emitEvent({ type: "room-event", roomId, event });
+      } catch { /* ignore malformed frame */ }
+    });
+    ws.on("error", () => {});
+    ws.on("close", code => {
+      if (this.roomSocket !== ws) return;
+      this.roomSocket = undefined;
+      if (this.roomStreamClosedByUser || this.streamRoomId !== roomId || code === 1008) return;
+      const delay = Math.min(15_000, 1_500 * 2 ** Math.min(3, this.roomStreamAttempts));
+      this.roomStreamAttempts += 1;
+      this.roomReconnectTimer = setTimeout(() => {
+        if (this.streamRoomId === roomId && !this.roomStreamClosedByUser) this.openRoomSocket();
+      }, delay);
+      this.roomReconnectTimer.unref();
+    });
+  }
+
+  disconnectRoomStream(): void {
+    this.roomStreamClosedByUser = true;
+    this.streamRoomId = undefined;
+    if (this.roomReconnectTimer) {
+      clearTimeout(this.roomReconnectTimer);
+      this.roomReconnectTimer = undefined;
+    }
+    const ws = this.roomSocket;
+    this.roomSocket = undefined;
+    if (ws && ws.readyState !== WebSocket.CLOSED) {
+      try { ws.terminate(); } catch { /* ignore */ }
+    }
   }
 
   private socketUrl(path: string): URL {

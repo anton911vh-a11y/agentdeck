@@ -16,6 +16,35 @@ interface RunningTask {
 }
 
 const maxTasks = 50;
+const MODEL_FLAG_PATTERN = /^[A-Za-z0-9._:/-]{1,120}$/;
+
+export function applyModelArg(agentId: string, args: string[], model?: string): string[] {
+  const clean = model?.trim();
+  if (!clean || !MODEL_FLAG_PATTERN.test(clean)) return [...args];
+  if (args.some(arg => arg === "-m" || arg === "--model" || arg.startsWith("--model="))) return [...args];
+  const next = [...args];
+  if (agentId === "codex") {
+    const execIndex = next.indexOf("exec");
+    if (execIndex >= 0) next.splice(execIndex + 1, 0, "-m", clean);
+    else next.unshift("-m", clean);
+    return next;
+  }
+  if (agentId === "claude") {
+    next.unshift("--model", clean);
+    return next;
+  }
+  if (agentId === "gemini") {
+    next.unshift("-m", clean);
+    return next;
+  }
+  if (agentId === "zcode") {
+    const promptIndex = next.indexOf("--prompt");
+    if (promptIndex >= 0) next.splice(promptIndex, 0, "--model", clean);
+    else next.push("--model", clean);
+    return next;
+  }
+  return next;
+}
 
 export class ExecManager {
   private readonly tasks: TaskInfo[];
@@ -49,11 +78,12 @@ export class ExecManager {
     if (recovered) this.persist();
   }
 
-  async create(agent: Agent, prompt: string, cwd: string): Promise<{ taskId: string }> {
+  async create(agent: Agent, prompt: string, cwd: string, model?: string): Promise<{ taskId: string }> {
     cwd = await validateCwd(cwd, this.workspaces);
     if (this.closing) throw new HostError("host-offline", "Host is shutting down");
-    const fromArgs = agent.args.some(arg => arg.includes("{prompt}"));
-    const args = agent.args.map(arg => arg.replaceAll("{prompt}", () => prompt));
+    const baseArgs = applyModelArg(agent.info.id, agent.args, model);
+    const fromArgs = baseArgs.some(arg => arg.includes("{prompt}"));
+    const args = baseArgs.map(arg => arg.replaceAll("{prompt}", () => prompt));
     const task: TaskInfo = {
       id: randomId("t"), hostId: this.hostId, agentId: agent.info.id, status: "running",
       startedAt: nowIso(), bytes: 0,

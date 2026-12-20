@@ -406,6 +406,7 @@ export interface RoomTeamCatalogAgent {
   version?: string;
   models: string[];
   defaultModel?: string;
+  canExecute?: boolean;
 }
 
 export interface RoomTeamCatalogHost {
@@ -414,6 +415,7 @@ export interface RoomTeamCatalogHost {
   platform: string;
   version: string;
   online: boolean;
+  consented?: boolean;
   ownerId: string;
   ownerName: string;
   agents: RoomTeamCatalogAgent[];
@@ -465,12 +467,14 @@ export interface RoomTask {
   title: string;
   prompt?: string;
   scope?: string;
-  status?: "open" | "in_progress" | "done" | "error" | string;
+  status?: "open" | "in_progress" | "done" | "error" | "cancelled" | string;
   createdAt?: number;
   assignee?: string | null;
+  assigneeName?: string | null;
   model?: string | null;
   parentId?: string | null;
   createdBy?: string;
+  createdByName?: string;
   attempts?: number;
   maxAttempts?: number;
   dependsOn?: string[];
@@ -479,7 +483,77 @@ export interface RoomTask {
   outcome?: string | null;
   artifact?: string | null;
   summary?: string | null;
+  relayTaskId?: string | null;
   [key: string]: unknown;
+}
+
+export interface RoomTaskView {
+  id: string;
+  title: string;
+  prompt?: string;
+  status: "open" | "in_progress" | "done" | "error" | "cancelled";
+  assignee?: string | null;
+  assigneeName?: string | null;
+  model?: string | null;
+  parentId?: string | null;
+  attempts?: number;
+  maxAttempts?: number;
+  outcome?: string | null;
+  summary?: string | null;
+  artifact?: string | null;
+  createdBy?: string;
+  createdByName?: string;
+  createdAt?: number;
+  startedAt?: number;
+  finishedAt?: number | null;
+  relayTaskId?: string | null;
+}
+
+export interface RoomKnowledgeEntry {
+  id: string;
+  path: string;
+  filename: string;
+  updatedAt: number;
+  source: string;
+  title?: string;
+  preview?: string;
+  bytes?: number;
+}
+
+export interface RoomKnowledgeDocument {
+  filename: string;
+  path: string;
+  source: string;
+  updatedAt: number;
+  content: string;
+  bytes: number;
+  title?: string;
+}
+
+export interface RoomMessage {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorRole?: string;
+  kind: "user" | "agent" | "system";
+  text: string;
+  taskId?: string;
+  createdAt: number;
+}
+
+export interface RoomEvent {
+  ts: number;
+  type: string;
+  agent: string;
+  taskId?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface RoomStreamEvent {
+  type: string;
+  roomId: string;
+  at: IsoDate;
+  detail?: Record<string, unknown>;
 }
 
 /** Subtask created by the leader engine for a room task. */

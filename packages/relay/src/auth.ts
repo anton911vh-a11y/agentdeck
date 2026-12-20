@@ -2,6 +2,7 @@ import { createHmac, randomBytes, scrypt } from "node:crypto";
 import { promisify } from "node:util";
 import { nowIso, randomId, SESSION_COOKIE, type AdminUserSummary, type User, type UserRole } from "../../protocol/src/index.ts";
 import { ApiError, asObject, badRequest, field, notFound, unauthorized } from "./http.ts";
+import { pruneUserFromRoom } from "./rooms.ts";
 import { digest, equal, expires, isLive, Store, type Session, type StoredUser } from "./store.ts";
 
 const derive = promisify(scrypt);
@@ -137,13 +138,14 @@ export class Auth {
       data.hosts = data.hosts.filter(h => h.ownerId !== targetUserId);
       data.pairingCodes = data.pairingCodes.filter(p => p.ownerId !== targetUserId);
       data.tasks = data.tasks.filter(t => !hostSet.has(t.hostId));
+      const ownedHostSet = new Set(removedHostIds);
       data.rooms = data.rooms
         .filter(room => room.ownerId !== targetUserId)
-        .map(room => ({
-          ...room,
-          members: room.members.filter(member => member.userId !== targetUserId),
-          invitations: room.invitations.filter(invitation => invitation.userId !== targetUserId),
-        }));
+        .map(room => {
+          const copy = structuredClone(room);
+          pruneUserFromRoom(copy, targetUserId, ownedHostSet);
+          return copy;
+        });
       return { removedSessionIds, removedHostIds };
     });
   }

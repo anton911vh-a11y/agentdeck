@@ -39,6 +39,11 @@ const api = {
   leaveRoom: vi.fn(async () => undefined),
   deleteRoom: vi.fn(async () => undefined),
   renameRoom: vi.fn(async () => makeRoom("room_1")),
+  updateRoom: vi.fn(async () => makeRoom("room_1")),
+  listRoomMessages: vi.fn(async () => []),
+  listRoomEvents: vi.fn(async () => []),
+  connectRoomStream: vi.fn(async () => undefined),
+  disconnectRoomStream: vi.fn(async () => undefined),
 };
 
 const fields: Record<string, string> = {};
@@ -110,15 +115,16 @@ test("room invite, task and rename flows work through in-app modals", async () =
   expect(rooms.roomTaskModalHtml()).toContain('data-action="room-task-create-save"');
   fields["room-task-title"] = "Write docs";
   await rooms.saveRoomTaskModal();
-  expect(api.roomCommand).toHaveBeenCalledWith("room_1", "rooms.tasks.create", { title: "Write docs" });
+  expect(api.roomCommand).toHaveBeenCalledWith("room_1", "rooms.tasks.create", { title: "Write docs", dispatch: false });
   expect(S.roomTaskModal).toBeNull();
 
   rooms.openRoomRenameModal("room_1", "Old name");
   expect(S.roomRenameModal?.name).toBe("Old name");
   expect(rooms.roomRenameModalHtml()).toContain('data-action="room-rename-save"');
   fields["room-rename-name"] = "New name";
+  fields["room-rename-path"] = "/work";
   await rooms.saveRoomRenameModal();
-  expect(api.renameRoom).toHaveBeenCalledWith("room_1", "New name");
+  expect(api.updateRoom).toHaveBeenCalledWith("room_1", { name: "New name", projectPath: "/work" });
   expect(S.roomRenameModal).toBeNull();
 });
 
@@ -130,13 +136,17 @@ test("refreshRoomSpace ignores stale responses after the user switched rooms", a
     return new Promise(resolve => { resolveKnowledge = resolve; });
   });
   const oldDetail = {
-    room: makeRoom("room_old"), tasks: [] as unknown[], knowledge: [] as unknown[],
+    room: makeRoom("room_old"), tab: "chat" as const, taskFilter: "all" as const,
+    tasks: [] as unknown[], knowledge: [] as unknown[], messages: [], events: [],
+    messageDraft: "", triggerLeader: false, sending: false,
     team: null, loading: false, busy: false, error: "",
   };
   S.roomDetail = oldDetail;
   const pending = rooms.refreshRoomSpace("room_old");
   const newDetail = {
-    room: makeRoom("room_new"), tasks: [] as unknown[], knowledge: [] as unknown[],
+    room: makeRoom("room_new"), tab: "chat" as const, taskFilter: "all" as const,
+    tasks: [] as unknown[], knowledge: [] as unknown[], messages: [], events: [],
+    messageDraft: "", triggerLeader: false, sending: false,
     team: null, loading: false, busy: false, error: "",
   };
   S.roomDetail = newDetail;
@@ -248,6 +258,25 @@ test("room task modal lets you assign a team member when a team exists", async (
   fields["room-task-assignee"] = "agent:h1:zcode";
   await rooms.saveRoomTaskModal();
   expect(api.roomCommand).toHaveBeenCalledWith("room_1", "rooms.tasks.create", {
-    title: "Собрать релиз", assignee: "agent:h1:zcode",
+    title: "Собрать релиз", assignee: "agent:h1:zcode", dispatch: false,
   });
+});
+
+test("room task actions, branding and placeholders are fixed", () => {
+  const inProgressHtml = rooms.taskRowHtml({ id: "rtask-000001", title: "Work", status: "in_progress" }, "room_1", [], true);
+  expect(inProgressHtml).toContain('data-action="room-task-finish"');
+  expect(inProgressHtml).toContain('data-action="room-task-cancel"');
+  const doneHtml = rooms.taskRowHtml({ id: "rtask-000002", title: "Done", status: "done", artifact: "knowledge/report.md" }, "room_1", [], true);
+  expect(doneHtml).not.toContain('data-action="room-task-finish"');
+  expect(doneHtml).toContain('data-action="room-knowledge-open"');
+  const openMemberHtml = rooms.taskRowHtml({ id: "rtask-000003", title: "Open", status: "open" }, "room_1", [], false);
+  expect(openMemberHtml).not.toContain('data-action="room-task-dispatch"');
+  expect(openMemberHtml).toContain('data-action="room-task-claim"');
+
+  rooms.openInviteModal("room_1");
+  expect(rooms.roomInviteModalHtml()).toContain("AgentDeck");
+  expect(rooms.roomInviteModalHtml()).not.toContain("MultiTool");
+
+  rooms.openCreateRoomModal();
+  expect(rooms.createRoomModalHtml()).toContain("Бэкенд проекта");
 });

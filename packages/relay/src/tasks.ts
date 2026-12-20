@@ -55,12 +55,14 @@ export class Tasks {
     return text;
   }
 
-  async create(hostId: string, agentId: string, tunnel: Tunnel, prompt: string, cwd?: string) {
+  async create(hostId: string, agentId: string, tunnel: Tunnel, prompt: string, cwd?: string, model?: string) {
     const pending = this.creating.get(hostId) ?? { count: 0, earlyBytes: 0, early: [] };
     pending.count++;
     this.creating.set(hostId, pending);
     try {
-      const result = asObject(await tunnel.command("task.create", { agentId, prompt, cwd }));
+      const result = asObject(await tunnel.command("task.create", {
+        agentId, prompt, cwd, ...(model ? { model } : {}),
+      }));
       const id = result.taskId;
       if (typeof id !== "string" || !id || id.length > 256 || this.store.snapshot.tasks.some(task => task.id === id)) {
         throw agentError("Host returned an invalid or duplicate task ID");

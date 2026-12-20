@@ -87,8 +87,11 @@ input[type=text],input[type=password],input[type=email]{width:100%;background:va
 export const WEB_CLIENT_JS = `if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }
 const TOKEN_KEY = 'ad_tokens';
 const S = {
+  mode: 'chats',
   user: null, accessToken: '', refreshToken: '', hosts: [], hostId: '', agentId: '',
   chats: [], room: null, items: [], options: [], quota: null, notes: [], approvals: [], attachments: [],
+  rooms: [], invitations: [], activeRoom: null, roomTab: 'chat', roomTasks: [], roomKnowledge: [],
+  roomMessages: [], roomEvents: [], roomWs: null, kbDoc: null, showCreateRoom: false,
   ws: null, rpcId: 0, pending: new Map(), busy: false, prompting: false, err: '',
 };
 const el = id => document.getElementById(id);
@@ -226,6 +229,140 @@ function connectWs() {
     }
   };
   ws.onclose = () => { S.ws = null; render(); };
+}
+
+function disconnectRoomWs() {
+  if (S.roomWs) { try { S.roomWs.close(); } catch {} S.roomWs = null; }
+}
+
+function connectRoomWs(roomId) {
+  disconnectRoomWs();
+  if (!roomId) return;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/v1/rooms/' + encodeURIComponent(roomId) + '/stream');
+  S.roomWs = ws;
+  ws.onmessage = ev => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m && m.type && m.type !== 'connected' && S.activeRoom && S.activeRoom.id === roomId) {
+        loadRoomDetail(roomId, false);
+      }
+    } catch {}
+  };
+  ws.onclose = () => { if (S.roomWs === ws) S.roomWs = null; };
+}
+
+async function loadRoomsList() {
+  const [rRes, iRes] = await Promise.all([
+    api('/v1/rooms'),
+    api('/v1/rooms/invitations').catch(() => ({ invitations: [] })),
+  ]);
+  S.rooms = rRes.rooms || [];
+  S.invitations = iRes.invitations || [];
+  render();
+}
+
+async function loadRoomDetail(roomId, openSocket = true) {
+  try {
+    const rRes = await api('/v1/rooms/' + encodeURIComponent(roomId));
+    S.activeRoom = rRes.room;
+    const [tRes, kRes, mRes, eRes] = await Promise.all([
+      api('/v1/rooms/' + encodeURIComponent(roomId) + '/tasks').catch(() => ({ tasks: [] })),
+      api('/v1/rooms/' + encodeURIComponent(roomId) + '/knowledge').catch(() => ({ entries: [] })),
+      api('/v1/rooms/' + encodeURIComponent(roomId) + '/messages?limit=100').catch(() => ({ messages: [] })),
+      api('/v1/rooms/' + encodeURIComponent(roomId) + '/events?limit=100').catch(() => ({ events: [] })),
+    ]);
+    S.roomTasks = tRes.tasks || [];
+    S.roomKnowledge = kRes.entries || [];
+    S.roomMessages = mRes.messages || [];
+    S.roomEvents = eRes.events || [];
+    if (openSocket) connectRoomWs(roomId);
+    S.err = '';
+  } catch (e) { S.err = e.message; }
+  render();
+}
+
+function myWebRoomRole(r) {
+  if (!r || !S.user) return '';
+  if (r.ownerId === S.user.id) return 'owner';
+  const m = (r.members || []).find(x => x.userId === S.user.id);
+  return m ? m.role : '';
+}
+
+function renderRoomsView() {
+  let html = '';
+  if (S.err) html += '<div class="card" style="border-color:#5E272A;color:var(--err)">' + esc(S.err) + '</div>';
+  if (!S.activeRoom) {
+    html += '<div class="row"><button class="btn primary" data-action="web-room-create-toggle">+ Создать комнату</button><button class="btn" data-action="web-rooms-refresh">Обновить</button></div>';
+    if (S.showCreateRoom) {
+      const hostOpts = S.hosts.map(h => '<option value="' + esc(h.id) + '">' + esc(h.name) + '</option>').join('');
+      html += '<div class="card" style="display:flex;flex-direction:column;gap:8px">'
+        + '<input id="wrName" type="text" placeholder="Название комнаты" />'
+        + '<input id="wrPath" type="text" placeholder="/path/to/project" />'
+        + (hostOpts ? '<select id="wrHost" class="btn">' + hostOpts + '</select>' : '')
+        + '<div class="row"><button class="btn primary" data-action="web-room-create-save">Создать</button><button class="btn" data-action="web-room-create-toggle">Отмена</button></div></div>';
+    }
+    if (S.invitations.length) {
+      html += '<div class="muted" style="margin-top:6px">Входящие приглашения</div>';
+      S.invitations.forEach(inv => {
+        html += '<div class="card"><div class="row"><b>' + esc(inv.roomName) + '</b><span class="grow muted">' + esc(inv.projectPath) + '</span></div>'
+          + '<div class="row" style="margin-top:8px"><button class="btn primary" data-action="web-room-join" data-id="' + esc(inv.roomId) + '">Присоединиться</button>'
+          + '<button class="btn" data-action="web-room-decline" data-id="' + esc(inv.roomId) + '">Отклонить</button></div></div>';
+      });
+    }
+    if (!S.rooms.length) html += '<div class="muted">Комнат пока нет.</div>';
+    S.rooms.forEach(r => {
+      html += '<div class="card chat-item" data-action="web-room-open" data-id="' + esc(r.id) + '"><div class="grow"><b>' + esc(r.name) + '</b><div class="muted">' + esc(r.projectPath) + '</div></div><span class="pill">' + esc((r.members || []).length) + ' уч.</span></div>';
+    });
+    return html;
+  }
+  const r = S.activeRoom;
+  const role = myWebRoomRole(r);
+  const canManage = role === 'owner' || role === 'admin';
+  const tabs = [['chat', 'Чат'], ['tasks', 'Задачи'], ['knowledge', 'Знания'], ['team', 'Команда'], ['events', 'События']];
+  html += '<div class="row"><button class="btn" data-action="web-room-back">‹ Комнаты</button><b class="grow">' + esc(r.name) + '</b><button class="btn" data-action="web-room-refresh">↻</button></div>';
+  html += '<div class="row">' + tabs.map(([k, l]) => '<button class="btn' + (S.roomTab === k ? ' primary' : '') + '" data-action="web-room-tab" data-tab="' + k + '">' + l + '</button>').join('') + '</div>';
+  if (S.roomTab === 'chat') {
+    S.roomMessages.forEach(m => {
+      html += '<div class="card"><div class="row"><b>' + esc(m.authorName) + '</b>' + (m.kind === 'agent' ? ' <span class="pill">Агент</span>' : '') + '<span class="grow"></span><span class="muted">' + esc(new Date(m.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })) + '</span></div><div style="white-space:pre-wrap;margin-top:4px">' + esc(m.text) + '</div></div>';
+    });
+    html += '<div class="card" style="display:flex;flex-direction:column;gap:8px"><textarea id="wrMsg" placeholder="Сообщение команде… (@лидер для автозапуска)"></textarea><div class="row">' + (canManage ? '<label class="muted"><input type="checkbox" id="wrMsgLeader" /> Запустить лидером</label>' : '') + '<span class="grow"></span><button class="btn primary" data-action="web-room-msg-send">Отправить</button></div></div>';
+  } else if (S.roomTab === 'tasks') {
+    html += '<div class="card" style="display:flex;gap:8px"><input id="wrTaskTitle" type="text" placeholder="Новая задача…" /><button class="btn primary" data-action="web-room-task-add">+</button></div>';
+    const top = S.roomTasks.filter(t => !t.parentId);
+    top.forEach(t => {
+      const subs = S.roomTasks.filter(c => c.parentId === t.id);
+      let acts = '';
+      if (t.status === 'in_progress') acts = '<button class="btn ok" data-action="web-task-finish" data-id="' + esc(t.id) + '">Завершить</button><button class="btn danger" data-action="web-task-cancel" data-id="' + esc(t.id) + '">Отменить</button>';
+      else if (t.status === 'open') acts = '<button class="btn" data-action="web-task-claim" data-id="' + esc(t.id) + '">Взять</button>' + (canManage ? '<button class="btn primary" data-action="web-task-dispatch" data-id="' + esc(t.id) + '">Лидер</button>' : '');
+      else if (t.status === 'error' || t.status === 'cancelled') acts = (canManage ? '<button class="btn primary" data-action="web-task-retry" data-id="' + esc(t.id) + '">Повторить</button>' : '');
+      html += '<div class="card"><div class="row"><b>' + esc(t.title) + '</b><span class="pill">' + esc(t.status) + '</span></div>'
+        + (t.summary ? '<div class="muted" style="margin-top:4px">' + esc(String(t.summary).slice(0, 240)) + '</div>' : '')
+        + subs.map(s => '<div class="muted" style="margin-left:12px">↳ ' + esc(s.title) + ' · ' + esc(s.status) + '</div>').join('')
+        + (acts ? '<div class="row" style="margin-top:8px">' + acts + '</div>' : '') + '</div>';
+    });
+  } else if (S.roomTab === 'knowledge') {
+    if (S.kbDoc) {
+      html += '<div class="card"><div class="row"><b>' + esc(S.kbDoc.title || S.kbDoc.filename) + '</b><span class="grow"></span><button class="btn" data-action="web-kb-close">Закрыть</button></div><pre class="code" style="white-space:pre-wrap;margin-top:8px">' + esc(S.kbDoc.content) + '</pre></div>';
+    }
+    html += '<div class="card" style="display:flex;flex-direction:column;gap:8px"><input id="wrKbTitle" type="text" placeholder="Заголовок заметки" /><textarea id="wrKbBody" placeholder="Текст (Markdown)…"></textarea><button class="btn primary" data-action="web-kb-save">Сохранить заметку</button></div>';
+    S.roomKnowledge.forEach(k => {
+      html += '<div class="card"><div class="row"><b>' + esc(k.title || k.filename) + '</b><span class="grow"></span><button class="btn" data-action="web-kb-open" data-file="' + esc(k.filename) + '">Открыть</button>' + (canManage ? '<button class="btn danger" data-action="web-kb-del" data-file="' + esc(k.filename) + '">×</button>' : '') + '</div>' + (k.preview ? '<div class="muted" style="margin-top:4px">' + esc(k.preview) + '</div>' : '') + '</div>';
+    });
+  } else if (S.roomTab === 'team') {
+    (r.team?.members || []).forEach(m => {
+      html += '<div class="card"><div class="row"><b>' + esc(m.label || m.id) + '</b><span class="pill">' + esc(m.kind) + '</span>' + (m.model ? '<span class="muted">' + esc(m.model) + '</span>' : '') + '</div></div>';
+    });
+    html += '<div class="muted">Участники</div>';
+    (r.members || []).forEach(m => {
+      html += '<div class="card"><div class="row"><b>' + esc(m.displayName || m.email) + '</b><span class="pill">' + esc(m.role) + '</span></div></div>';
+    });
+  } else {
+    S.roomEvents.forEach(ev => {
+      html += '<div class="card"><div class="row"><b>' + esc(ev.type) + '</b><span class="muted">' + esc(ev.agent) + '</span><span class="grow"></span><span class="muted">' + esc(new Date(ev.ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })) + '</span></div></div>';
+    });
+  }
+  return html;
 }
 
 async function boot() {
@@ -383,6 +520,15 @@ function render() {
       + '<div style="display:flex;flex-direction:column;gap:8px"><input id="em" type="email" placeholder="Email" /><input id="pw" type="password" placeholder="Пароль" /><button class="btn primary" data-action="login">Войти</button></div></div></div>';
     return;
   }
+  if (S.mode === 'rooms') {
+    root.innerHTML = '<div class="top">'
+      + '<button class="btn" data-action="mode-chats">Чаты</button>'
+      + '<button class="btn primary" data-action="mode-rooms">Комнаты</button>'
+      + '<div class="grow"></div>'
+      + '<button class="btn" data-action="logout">Выйти</button></div>'
+      + '<div class="main" id="main">' + renderRoomsView() + '</div>';
+    return;
+  }
   const host = S.hosts.find(x => x.id === S.hostId);
   const agents = (host?.agents || []).filter(a => a.capabilities?.chat);
   const hostOpts = S.hosts.map(h => '<option value="' + esc(h.id) + '"' + (h.id === S.hostId ? ' selected' : '') + '>' + esc((h.online ? '🟢 ' : '⚫ ') + h.name) + '</option>').join('');
@@ -439,6 +585,8 @@ function render() {
   const modelChoices = modelOpt ? (modelOpt.options || []).flatMap(g => g.options ? g.options : [g]) : [];
   root.innerHTML = '<div class="top">'
     + (S.room ? '<button class="btn" data-action="back-list">‹</button>' : '')
+    + '<button class="btn primary" data-action="mode-chats">Чаты</button>'
+    + '<button class="btn" data-action="mode-rooms">Комнаты</button>'
     + '<select data-change="host-select">' + hostOpts + '</select>'
     + '<select data-change="agent-select">' + agentOpts + '</select>'
     + '<div class="grow"></div>'
@@ -559,6 +707,122 @@ appRoot.addEventListener('click', async ev => {
       case 'send-prompt':
         await sendPrompt();
         break;
+      case 'mode-chats':
+        disconnectRoomWs();
+        S.mode = 'chats';
+        render();
+        break;
+      case 'mode-rooms':
+        S.mode = 'rooms';
+        await loadRoomsList();
+        break;
+      case 'web-rooms-refresh':
+        await loadRoomsList();
+        break;
+      case 'web-room-create-toggle':
+        S.showCreateRoom = !S.showCreateRoom;
+        render();
+        break;
+      case 'web-room-create-save': {
+        const name = (el('wrName')?.value || '').trim();
+        const projectPath = (el('wrPath')?.value || '').trim();
+        const hostId = el('wrHost')?.value || '';
+        const res = await api('/v1/rooms', 'POST', { name, projectPath, ...(hostId ? { hostIds: [hostId] } : {}) });
+        S.showCreateRoom = false;
+        await loadRoomsList();
+        if (res.room?.id) await loadRoomDetail(res.room.id);
+        break;
+      }
+      case 'web-room-open': {
+        const id = target.getAttribute('data-id');
+        if (id) { S.kbDoc = null; await loadRoomDetail(id); }
+        break;
+      }
+      case 'web-room-back':
+        disconnectRoomWs();
+        S.activeRoom = null;
+        S.kbDoc = null;
+        await loadRoomsList();
+        break;
+      case 'web-room-refresh':
+        if (S.activeRoom) await loadRoomDetail(S.activeRoom.id, false);
+        break;
+      case 'web-room-tab':
+        S.roomTab = target.getAttribute('data-tab') || 'chat';
+        render();
+        break;
+      case 'web-room-join': {
+        const id = target.getAttribute('data-id');
+        if (id) { await api('/v1/rooms/' + encodeURIComponent(id) + '/join', 'POST', {}); await loadRoomsList(); await loadRoomDetail(id); }
+        break;
+      }
+      case 'web-room-decline': {
+        const id = target.getAttribute('data-id');
+        if (id) { await api('/v1/rooms/' + encodeURIComponent(id) + '/invitations/decline', 'POST', {}); await loadRoomsList(); }
+        break;
+      }
+      case 'web-room-msg-send': {
+        const text = (el('wrMsg')?.value || '').trim();
+        if (S.activeRoom && text) {
+          const triggerLeader = Boolean(el('wrMsgLeader')?.checked);
+          await api('/v1/rooms/' + encodeURIComponent(S.activeRoom.id) + '/messages', 'POST', { text, triggerLeader });
+          await loadRoomDetail(S.activeRoom.id, false);
+        }
+        break;
+      }
+      case 'web-room-task-add': {
+        const title = (el('wrTaskTitle')?.value || '').trim();
+        if (S.activeRoom && title) {
+          await api('/v1/rooms/' + encodeURIComponent(S.activeRoom.id) + '/tasks', 'POST', { title, dispatch: false });
+          await loadRoomDetail(S.activeRoom.id, false);
+        }
+        break;
+      }
+      case 'web-task-claim':
+      case 'web-task-finish':
+      case 'web-task-cancel':
+      case 'web-task-dispatch':
+      case 'web-task-retry': {
+        const id = target.getAttribute('data-id');
+        if (S.activeRoom && id) {
+          const act = action.slice('web-task-'.length);
+          const payload = act === 'finish' ? { outcome: 'done' } : {};
+          await api('/v1/rooms/' + encodeURIComponent(S.activeRoom.id) + '/tasks/' + encodeURIComponent(id) + '/' + act, 'POST', payload);
+          await loadRoomDetail(S.activeRoom.id, false);
+        }
+        break;
+      }
+      case 'web-kb-open': {
+        const file = target.getAttribute('data-file');
+        if (S.activeRoom && file) {
+          const d = await api('/v1/rooms/' + encodeURIComponent(S.activeRoom.id) + '/knowledge/' + encodeURIComponent(file));
+          S.kbDoc = d.document || null;
+          render();
+        }
+        break;
+      }
+      case 'web-kb-close':
+        S.kbDoc = null;
+        render();
+        break;
+      case 'web-kb-save': {
+        const title = (el('wrKbTitle')?.value || '').trim();
+        const content = el('wrKbBody')?.value || '';
+        if (S.activeRoom && (title || content.trim())) {
+          await api('/v1/rooms/' + encodeURIComponent(S.activeRoom.id) + '/knowledge', 'POST', { title, content });
+          await loadRoomDetail(S.activeRoom.id, false);
+        }
+        break;
+      }
+      case 'web-kb-del': {
+        const file = target.getAttribute('data-file');
+        if (S.activeRoom && file) {
+          await api('/v1/rooms/' + encodeURIComponent(S.activeRoom.id) + '/knowledge/' + encodeURIComponent(file), 'DELETE');
+          if (S.kbDoc?.filename === file) S.kbDoc = null;
+          await loadRoomDetail(S.activeRoom.id, false);
+        }
+        break;
+      }
     }
   } catch (e) {
     S.err = e.message;

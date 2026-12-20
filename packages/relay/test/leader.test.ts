@@ -20,9 +20,10 @@ const zcode = { id: "zcode", name: "ZCode", kind: "exec" as const, status: "stop
 const claude = { id: "claude", name: "Claude", kind: "exec" as const, status: "stopped" as const, builtin: true, capabilities: { acp: false, webUi: false, exec: true } };
 const dsh = { id: "dsh", name: "DeepSeek Harness", kind: "acp" as const, status: "stopped" as const, builtin: true, capabilities: { acp: true, webUi: false, chat: true } };
 const multitool = { id: "multitool", name: "MultiTool", kind: "exec" as const, status: "stopped" as const, builtin: true, capabilities: { acp: false, webUi: false, chat: true } };
+const viewer = { id: "viewer", name: "Viewer", kind: "exec" as const, status: "stopped" as const, builtin: true, capabilities: { acp: false, webUi: false } };
 
 const hosts: LeaderHostInfo[] = [
-  host("h1", true, [zcode, claude, dsh, multitool]),
+  host("h1", true, [zcode, claude, dsh, multitool, viewer]),
   host("h2", true, [claude]),
 ];
 
@@ -44,17 +45,20 @@ const team: RoomTeam = {
 };
 
 describe("leader engine planning", () => {
-  it("derives executors from the room team and skips non-exec harnesses", () => {
-    const executors = deriveLeaderExecutors(team, hosts);
+  it("derives executors from the room team including chat/acp harnesses and skips non-runnable actors", () => {
+    const executors = deriveLeaderExecutors({
+      ...team,
+      members: [...(team.members ?? []), actor("h1", "viewer")],
+    }, hosts);
     expect(executors.map(executor => executor.id)).toEqual([
-      "agent:h1:claude", "agent:h1:dsh", "agent:h1:multitool", "agent:h1:zcode", "agent:h2:claude",
+      "agent:h1:claude", "agent:h1:dsh", "agent:h1:multitool", "agent:h1:viewer", "agent:h1:zcode", "agent:h2:claude",
     ]);
     expect(executors.find(executor => executor.id === "agent:h1:zcode")).toMatchObject({
       model: "GLM-5.4", canExec: true, hostOnline: true, role: "leader",
     });
-    // ACP harness and the MultiTool connector cannot be started via task.create.
-    expect(executors.find(executor => executor.id === "agent:h1:dsh")?.canExec).toBe(false);
-    expect(executors.find(executor => executor.id === "agent:h1:multitool")?.canExec).toBe(false);
+    expect(executors.find(executor => executor.id === "agent:h1:dsh")?.canExec).toBe(true);
+    expect(executors.find(executor => executor.id === "agent:h1:multitool")?.canExec).toBe(true);
+    expect(executors.find(executor => executor.id === "agent:h1:viewer")?.canExec).toBe(false);
   });
 
   it("plans subtasks with assignee + model by explicit steps, experts, keywords and load", () => {
@@ -90,10 +94,66 @@ describe("leader engine planning", () => {
     expect(plans.every(plan => plan.prompt.includes("Общая задача: Релиз"))).toBe(true);
   });
 
-  it("returns no subtasks when the team has no exec-capable actors", () => {
-    const plans = planLeaderSubtasks({ id: "rtask-000003", title: "anything" }, deriveLeaderExecutors({ mode: "manual", members: [actor("h1", "dsh"), actor("h1", "multitool")] }, hosts));
+  it("returns no subtasks when the team has no exec- or chat-capable actors", () => {
+    const plans = planLeaderSubtasks({ id: "rtask-000003", title: "anything" }, deriveLeaderExecutors({ mode: "manual", members: [actor("h1", "viewer")] }, hosts));
     expect(plans).toEqual([]);
     expect(deriveLeaderExecutors(undefined, hosts)).toEqual([]);
+  });
+
+  it("forwards model, injects room context, supports cancel and defers restore until host connects", async () => {
+    const commands: Array<{ cmd: string; payload: Record<string, unknown> }> = [];
+    const createdTasks: Array<{ hostId: string; agentId: string; prompt: string; cwd?: string; model?: string }> = [];
+    const cancelledTasks: string[] = [];
+    const online = { h1: false };
+    const roomObj: Room = {
+      id: "room_ctx", name: "Ctx", projectPath: "/work", ownerId: "u1", hostId: "h1",
+      members: [], invitations: [], team: {
+        mode: "manual", leader: "agent:h1:dsh",
+        members: [actor("h1", "dsh", { model: "deepseek-v4-pro", role: "leader" })],
+      }, createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const engine = new LeaderEngine({
+      room: id => (id === "room_ctx" ? roomObj : undefined),
+      hosts: () => [host("h1", online.h1, [dsh, zcode])],
+      roomCommand: async (_roomId, cmd, payload) => {
+        commands.push({ cmd, payload });
+        if (cmd === "rooms.knowledge.list") return [{ title: "Архитектура", preview: "Модуль состоит из relay и host" }];
+        if (cmd === "rooms.messages.list") return [{ authorName: "Alice", text: "Проверьте модель" }];
+        if (cmd === "rooms.tasks.create") return { taskId: "rtask-000010" };
+        if (cmd === "rooms.tasks.claim") return { ok: true };
+        return { ok: true };
+      },
+      createTask: async (hostId, agentId, prompt, cwd, model) => {
+        createdTasks.push({ hostId, agentId, prompt, cwd, model });
+        return { taskId: "exec-model-1" };
+      },
+      cancelTask: async (_hostId, taskId) => { cancelledTasks.push(taskId); },
+      loadRuns: () => [{
+        roomId: "room_ctx", parentTaskId: "rtask-000099", parentTitle: "Deferred", leaderId: "agent:h1:dsh",
+        finalized: false,
+        subtasks: [{
+          plan: { title: "Step", prompt: "Step", assignee: "agent:h1:dsh", hostId: "h1", agentId: "dsh", model: "deepseek-v4-pro", maxAttempts: 2 },
+          roomTaskId: "rtask-000100", attempts: 0, status: "pending",
+        }],
+      }],
+    });
+    // While h1 is offline, deferred restore must NOT fail or dispatch prematurely.
+    expect(createdTasks).toHaveLength(0);
+    expect(engine.isRunning("room_ctx", "rtask-000099")).toBe(true);
+
+    online.h1 = true;
+    engine.onHostConnected("h1");
+    await vi.waitFor(() => expect(createdTasks).toHaveLength(1));
+    expect(createdTasks[0]).toMatchObject({ hostId: "h1", agentId: "dsh", model: "deepseek-v4-pro" });
+    expect(await engine.cancel("room_ctx", "rtask-000099")).toBe(true);
+    expect(cancelledTasks).toEqual(["exec-model-1"]);
+    expect(commands.some(c => c.cmd === "rooms.tasks.cancel" && c.payload.taskId === "rtask-000099")).toBe(true);
+
+    const started = await engine.start(roomObj, { id: "rtask-000005", title: "Сделать ревью", requestedBy: "u1" });
+    expect(started.started).toBe(true);
+    expect(createdTasks[1]).toMatchObject({ agentId: "dsh", model: "deepseek-v4-pro" });
+    expect(createdTasks[1].prompt).toContain("Архитектура");
+    expect(createdTasks[1].prompt).toContain("Проверьте модель");
   });
 
   it("picks the team leader, falling back to an exec-capable actor", () => {

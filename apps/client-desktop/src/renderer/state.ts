@@ -1,7 +1,7 @@
 import type {
   AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
-  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomInvitationView, RoomTeam, RoomTeamActor, RoomTeamCatalog,
-  TaskInfo, WorkspaceBrowseResult,
+  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomEvent, RoomInvitationView,
+  RoomMessage, RoomTeam, RoomTeamActor, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult,
 } from "../shared.ts";
 
 declare global {
@@ -109,7 +109,9 @@ export interface RoomInviteModalState {
 export interface RoomTaskModalState {
   roomId: string;
   title: string;
+  prompt: string;
   assignee: string;
+  dispatch: boolean;
   busy: boolean;
   error: string;
 }
@@ -117,6 +119,20 @@ export interface RoomTaskModalState {
 export interface RoomRenameModalState {
   roomId: string;
   name: string;
+  projectPath: string;
+  busy: boolean;
+  error: string;
+}
+
+export interface RoomKnowledgeModalState {
+  mode: "view" | "create";
+  roomId: string;
+  filename: string;
+  title: string;
+  content: string;
+  source: string;
+  updatedAt: number;
+  loading: boolean;
   busy: boolean;
   error: string;
 }
@@ -133,10 +149,19 @@ export interface RoomTeamModalState {
   members: RoomTeamActor[];
 }
 
+export type RoomDetailTab = "chat" | "tasks" | "team" | "knowledge" | "events";
+
 export interface RoomDetailState {
   room: Room | null;
+  tab: RoomDetailTab;
+  taskFilter: "all" | "open" | "in_progress" | "done" | "error" | "cancelled";
   tasks: unknown[];
   knowledge: unknown[];
+  messages: RoomMessage[];
+  events: RoomEvent[];
+  messageDraft: string;
+  triggerLeader: boolean;
+  sending: boolean;
   team: RoomTeam | null;
   loading: boolean;
   busy: boolean;
@@ -212,6 +237,7 @@ export interface State {
   roomInviteModal: RoomInviteModalState | null;
   roomTaskModal: RoomTaskModalState | null;
   roomRenameModal: RoomRenameModalState | null;
+  roomKnowledgeModal: RoomKnowledgeModalState | null;
   roomTeamModal: RoomTeamModalState | null;
   roomDetail: RoomDetailState | null;
 
@@ -288,6 +314,7 @@ export const S: State = {
   roomInviteModal: null,
   roomTaskModal: null,
   roomRenameModal: null,
+  roomKnowledgeModal: null,
   roomTeamModal: null,
   roomDetail: null,
 

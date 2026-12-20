@@ -172,8 +172,8 @@
 ```json
 {
   "id": "room_xxx",
-  "name": "Бэкенд метео",
-  "projectPath": "/Users/anton/Projects/meteo",
+  "name": "Бэкенд проекта",
+  "projectPath": "/path/to/project",
   "ownerId": "u_admin",
   "hostId": "h_lead",
   "admins": ["u_admin"],

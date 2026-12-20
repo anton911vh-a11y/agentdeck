@@ -1,8 +1,22 @@
 import type {
-  Room, RoomInvitationView, RoomMember, RoomTeam, RoomTeamActor, RoomTeamCatalog, RoomTeamCatalogAgent, RoomTeamCatalogHost,
-  RoomTeamCatalogUser, WorkspaceBrowseResult,
+  Room, RoomEvent, RoomInvitationView, RoomKnowledgeEntry, RoomMember, RoomMessage, RoomTeam, RoomTeamActor,
+  RoomTeamCatalog, RoomTeamCatalogAgent, RoomTeamCatalogHost, RoomTeamCatalogUser, WorkspaceBrowseResult,
 } from "../shared.ts";
-import { api, esc, friendlyError, hooks, S, showToast, fmtDateTime } from "./state.ts";
+import { api, esc, fmtDateTime, friendlyError, hooks, renderMarkdown, S, showToast, type RoomDetailState, type RoomDetailTab } from "./state.ts";
+
+let roomRefreshTimer: number | undefined;
+
+export function myRoomRole(room: Room | null | undefined): "owner" | "admin" | "member" | undefined {
+  const uid = S.auth?.user?.id;
+  if (!room || !uid) return undefined;
+  if (room.ownerId === uid) return "owner";
+  return room.members?.find(member => member.userId === uid)?.role;
+}
+
+export function canManageRoom(room: Room | null | undefined): boolean {
+  const role = myRoomRole(room);
+  return role === "owner" || role === "admin";
+}
 
 function roleLabel(role: string): string {
   return role === "owner" ? "Владелец" : role === "admin" ? "Админ" : "Участник";
@@ -71,7 +85,7 @@ function teamActorRow(actor: RoomTeamActor, leaderId: string | undefined): strin
     </div>`;
 }
 
-function teamCardHtml(room: Room, team: RoomTeam | null): string {
+function teamCardHtml(room: Room, team: RoomTeam | null, canManage: boolean): string {
   const members = team?.members || [];
   const list = members.length
     ? members.map(actor => teamActorRow(actor, team?.leader)).join("")
@@ -83,28 +97,38 @@ function teamCardHtml(room: Room, team: RoomTeam | null): string {
           <h2 style="font-size:13px">Команда комнаты</h2>
           <p>${esc(teamSummary(team))}</p>
         </div>
-        <button class="btn small primary" type="button" data-action="room-team-open" data-room="${esc(room.id)}">Настроить команду</button>
+        ${canManage ? `<button class="btn small primary" type="button" data-action="room-team-open" data-room="${esc(room.id)}">Настроить команду</button>` : ""}
       </div>
       <div class="stack">${list}</div>
     </div>`;
 }
 
-function memberRow(member: RoomMember, room: Room): string {
+function memberRow(member: RoomMember, room: Room, isOwner: boolean, canManage: boolean): string {
+  const nextRole = member.role === "admin" ? "member" : "admin";
+  const toggleLabel = member.role === "admin" ? "Снять админа" : "Сделать админом";
   return `
     <div class="agent-row">
       <div class="agent-icon">${esc((member.displayName || member.email || "?").charAt(0).toUpperCase())}</div>
       <div class="agent-main">
-        <div class="agent-name">${esc(member.displayName)} <span class="pill ${member.role === "owner" ? "blue" : ""}">${esc(roleLabel(member.role))}</span></div>
+        <div class="agent-name">${esc(member.displayName)} <span class="pill ${member.role === "owner" ? "blue" : member.role === "admin" ? "ok" : ""}">${esc(roleLabel(member.role))}</span></div>
         <div class="agent-sub">${esc(member.email)} · присоединился ${esc(fmtDateTime(member.joinedAt))}</div>
       </div>
-      ${member.userId !== room.ownerId ? `<button class="btn tiny danger" type="button" data-action="room-remove-member" data-room="${esc(room.id)}" data-user="${esc(member.userId)}" data-name="${esc(member.displayName)}">Исключить</button>` : ""}
+      <div class="row" style="gap:6px">
+        ${isOwner && member.userId !== room.ownerId
+          ? `<button class="btn tiny" type="button" data-action="room-member-role" data-room="${esc(room.id)}" data-user="${esc(member.userId)}" data-role="${nextRole}">${toggleLabel}</button>`
+          : ""}
+        ${canManage && member.userId !== room.ownerId
+          ? `<button class="btn tiny danger" type="button" data-action="room-remove-member" data-room="${esc(room.id)}" data-user="${esc(member.userId)}" data-name="${esc(member.displayName)}">Исключить</button>`
+          : ""}
+      </div>
     </div>`;
 }
 
-function taskStatusLabel(status: string): string {
+export function taskStatusLabel(status: string): string {
   return status === "done" ? "Готово"
     : status === "in_progress" ? "В работе"
     : status === "error" ? "Ошибка"
+    : status === "cancelled" ? "Отменена"
     : "Открыта";
 }
 
@@ -112,7 +136,16 @@ function taskStatusPill(status: string): string {
   return status === "done" ? "ok" : status === "in_progress" ? "warn" : status === "error" ? "err" : "";
 }
 
-function taskRow(task: Record<string, unknown>, roomId: string, subtasks: Record<string, unknown>[]): string {
+function artifactFilename(artifact: string): string {
+  return artifact.replace(/^knowledge\//, "");
+}
+
+export function taskRowHtml(
+  task: Record<string, unknown>,
+  roomId: string,
+  subtasks: Record<string, unknown>[],
+  canManage: boolean,
+): string {
   const id = String(task.id ?? "");
   const title = String(task.title ?? task.text ?? "Задача");
   const status = String(task.status ?? "open");
@@ -123,51 +156,106 @@ function taskRow(task: Record<string, unknown>, roomId: string, subtasks: Record
   const outcome = String(task.outcome ?? status);
   const label = outcome === "error" && status === "done" ? "Есть ошибки" : taskStatusLabel(status);
   const pill = outcome === "error" && status === "done" ? "err" : taskStatusPill(status);
-  const active = status === "done";
   const childRows = subtasks.map(sub => {
     const subStatus = String(sub.status ?? "open");
-    const subAssignee = String(sub.assignee ?? "");
+    const subAssignee = String(sub.assigneeName ?? sub.assignee ?? "");
     const subModel = typeof sub.model === "string" && sub.model ? sub.model : "";
     const subSummary = typeof sub.summary === "string" && sub.summary ? sub.summary : "";
+    const subArtifact = typeof sub.artifact === "string" && sub.artifact ? sub.artifact : "";
     const attempts = typeof sub.attempts === "number" ? sub.attempts : 0;
     const maxAttempts = typeof sub.maxAttempts === "number" ? sub.maxAttempts : 0;
     return `
-      <div class="agent-sub" style="margin-left:14px">
+      <div class="agent-sub" style="margin-left:14px;margin-top:4px">
         <span class="pill ${taskStatusPill(subStatus)}">${esc(taskStatusLabel(subStatus))}</span>
         ${esc(String(sub.title ?? "Подзадача"))}
         ${subAssignee ? ` · ${esc(subAssignee)}` : ""}${subModel ? ` · ${esc(subModel)}` : ""}
         ${attempts ? ` · попытка ${attempts}${maxAttempts ? `/${maxAttempts}` : ""}` : ""}
+        ${subArtifact ? ` · <button class="btn tiny" type="button" data-action="room-knowledge-open" data-room="${esc(roomId)}" data-file="${esc(artifactFilename(subArtifact))}">Отчёт</button>` : ""}
         ${subSummary && subStatus !== "open" ? `<div class="muted small">${esc(subSummary.slice(0, 200))}</div>` : ""}
       </div>`;
   }).join("");
+  let actions = "";
+  if (status === "in_progress") {
+    actions = `
+      <button class="btn tiny ok" type="button" data-action="room-task-finish" data-room="${esc(roomId)}" data-task="${esc(id)}">Завершить</button>
+      <button class="btn tiny danger" type="button" data-action="room-task-cancel" data-room="${esc(roomId)}" data-task="${esc(id)}">Отменить</button>`;
+  } else if (status === "done") {
+    actions = artifact
+      ? `<button class="btn tiny" type="button" data-action="room-knowledge-open" data-room="${esc(roomId)}" data-file="${esc(artifactFilename(artifact))}">Открыть отчёт</button>`
+      : `<span class="pill ok">Готово</span>`;
+  } else if (status === "error" || status === "cancelled") {
+    actions = `
+      ${canManage ? `<button class="btn tiny primary" type="button" data-action="room-task-retry" data-room="${esc(roomId)}" data-task="${esc(id)}">Повторить</button>` : ""}
+      <button class="btn tiny" type="button" data-action="room-task-claim" data-room="${esc(roomId)}" data-task="${esc(id)}">Взять</button>`;
+  } else {
+    actions = `
+      <button class="btn tiny" type="button" data-action="room-task-claim" data-room="${esc(roomId)}" data-task="${esc(id)}">Взять</button>
+      ${canManage ? `<button class="btn tiny primary" type="button" data-action="room-task-dispatch" data-room="${esc(roomId)}" data-task="${esc(id)}" title="Лидер разложит задачу на подзадачи и запустит их">Запустить лидером</button>` : ""}`;
+  }
   return `
-    <div class="agent-row">
+    <div class="agent-row" style="align-items:flex-start">
       <div class="grow">
         <div class="agent-name">${esc(title)}</div>
         <div class="agent-sub">
           <span class="pill ${pill}">${esc(label)}</span>
           ${assignee ? ` · исполнитель ${esc(assignee)}` : ""}${model ? ` · ${esc(model)}` : ""}
         </div>
-        ${summary ? `<div class="muted small">${esc(summary.slice(0, 400))}</div>` : ""}
-        ${artifact ? `<div class="muted small mono">${esc(artifact)}</div>` : ""}
+        ${summary ? `<div class="muted small" style="margin-top:3px">${esc(summary.slice(0, 400))}</div>` : ""}
+        ${artifact ? `<div class="muted small mono" style="margin-top:2px">${esc(artifact)}</div>` : ""}
         ${childRows}
       </div>
-      ${active
-        ? `<button class="btn tiny" type="button" data-action="room-task-finish" data-room="${esc(roomId)}" data-task="${esc(id)}" title="Завершить">Завершить</button>`
-        : `<button class="btn tiny" type="button" data-action="room-task-claim" data-room="${esc(roomId)}" data-task="${esc(id)}">Взять</button>
-           <button class="btn tiny primary" type="button" data-action="room-task-dispatch" data-room="${esc(roomId)}" data-task="${esc(id)}" title="Лидер разложит задачу на подзадачи и запустит их">Запустить лидером</button>`}
+      <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">${actions}</div>
     </div>`;
 }
 
-function knowledgeRow(entry: Record<string, unknown>): string {
-  const title = String(entry.title ?? entry.filename ?? entry.key ?? "Запись");
-  const body = String(entry.text ?? entry.content ?? entry.value ?? "").slice(0, 400);
-  const author = String(entry.authorName ?? entry.author ?? entry.source ?? "");
+function knowledgeRow(entry: RoomKnowledgeEntry, roomId: string, canManage: boolean): string {
+  const title = entry.title || entry.filename || "Запись";
+  const body = entry.preview || "";
+  const author = entry.source || "";
+  const updated = entry.updatedAt ? fmtDateTime(new Date(entry.updatedAt).toISOString()) : "";
+  return `
+    <div class="agent-row" style="align-items:flex-start">
+      <div class="grow">
+        <div class="agent-name">${esc(title)}</div>
+        ${body ? `<div class="muted small" style="margin-top:2px">${esc(body.slice(0, 260))}</div>` : ""}
+        <div class="agent-sub">${[entry.filename, author, updated, entry.bytes ? `${entry.bytes} Б` : ""].filter(Boolean).map(esc).join(" · ")}</div>
+      </div>
+      <div class="row" style="gap:6px">
+        <button class="btn tiny" type="button" data-action="room-knowledge-open" data-room="${esc(roomId)}" data-file="${esc(entry.filename)}">Открыть</button>
+        ${canManage ? `<button class="btn tiny danger" type="button" data-action="room-knowledge-delete" data-room="${esc(roomId)}" data-file="${esc(entry.filename)}">Удалить</button>` : ""}
+      </div>
+    </div>`;
+}
+
+function eventLabel(type: string): string {
+  const map: Record<string, string> = {
+    "task.created": "Создана задача",
+    "task.claimed": "Задача взята в работу",
+    "task.done": "Задача завершена",
+    "task.cancelled": "Задача отменена",
+    "knowledge.published": "Опубликовано знание",
+    "knowledge.deleted": "Удалено знание",
+    "message.posted": "Сообщение в чате",
+    "team.assigned": "Обновлена команда",
+    "team.auto_elected": "Автовыбор лидера",
+  };
+  return map[type] || type;
+}
+
+function eventRow(event: RoomEvent): string {
+  const when = fmtDateTime(new Date(event.ts).toISOString());
+  const payload = event.payload || {};
+  const detail = [
+    typeof payload.title === "string" ? payload.title : "",
+    typeof payload.filename === "string" ? payload.filename : "",
+    typeof payload.preview === "string" ? payload.preview : "",
+    typeof payload.summary === "string" ? payload.summary : "",
+  ].filter(Boolean).join(" · ");
   return `
     <div class="agent-row">
       <div class="grow">
-        <div class="agent-name">${esc(title)}</div>
-        <div class="agent-sub">${esc(body)}${author ? ` · ${esc(author)}` : ""}</div>
+        <div class="agent-name">${esc(eventLabel(event.type))}${event.taskId ? ` <span class="pill">${esc(event.taskId)}</span>` : ""}</div>
+        <div class="agent-sub">${esc(event.agent)} · ${esc(when)}${detail ? ` · ${esc(detail.slice(0, 180))}` : ""}</div>
       </div>
     </div>`;
 }
@@ -185,6 +273,7 @@ function invitationCard(invitation: RoomInvitationView): string {
       </div>
       <div class="host-actions">
         <button class="btn small primary" type="button" data-action="room-invitation-join" data-room="${esc(invitation.roomId)}">Присоединиться</button>
+        <button class="btn small" type="button" data-action="room-invitation-decline" data-room="${esc(invitation.roomId)}">Отклонить</button>
       </div>
     </div>`;
 }
@@ -235,7 +324,7 @@ function roomCard(room: Room): string {
       </div>
       <div class="host-actions">
         <button class="btn small primary" type="button" data-action="room-open" data-room="${esc(room.id)}">Открыть</button>
-        <button class="btn small" type="button" data-action="room-rename-open" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Переименовать</button>
+        ${canManageRoom(room) ? `<button class="btn small" type="button" data-action="room-rename-open" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Настройки</button>` : ""}
         ${room.ownerId === S.auth?.user?.id
           ? `<button class="btn small danger" type="button" data-action="room-delete-open" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Удалить</button>`
           : `<button class="btn small" type="button" data-action="room-leave" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Покинуть</button>`}
@@ -380,7 +469,7 @@ export function createRoomModalHtml(): string {
           </div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
-        <label class="field"><span>Название</span><input id="room-name" data-field="room-name" type="text" value="${esc(m.name)}" placeholder="Например: Бэкенд метео" spellcheck="false"></label>
+        <label class="field"><span>Название</span><input id="room-name" data-field="room-name" type="text" value="${esc(m.name)}" placeholder="Например: Бэкенд проекта" spellcheck="false"></label>
         <label class="field"><span>Компьютер (ведущий)</span>
           <select id="room-host" data-field="room-host">${hostOptions}</select>
         </label>
@@ -437,8 +526,16 @@ export async function saveRoomModal(): Promise<void> {
 }
 
 export async function openRoom(roomId: string): Promise<void> {
-  const detail = { room: null, tasks: [], knowledge: [], team: null, loading: true, busy: false, error: "" };
+  const prevTab = S.roomDetail?.room?.id === roomId ? S.roomDetail.tab : "chat";
+  const prevFilter = S.roomDetail?.room?.id === roomId ? S.roomDetail.taskFilter : "all";
+  const prevDraft = S.roomDetail?.room?.id === roomId ? S.roomDetail.messageDraft : "";
+  const prevTrigger = S.roomDetail?.room?.id === roomId ? S.roomDetail.triggerLeader : false;
+  const detail: RoomDetailState = {
+    room: null, tab: prevTab, taskFilter: prevFilter, tasks: [], knowledge: [], messages: [], events: [],
+    messageDraft: prevDraft, triggerLeader: prevTrigger, sending: false, team: null, loading: true, busy: false, error: "",
+  };
   S.roomDetail = detail;
+  S.selectedRoomId = roomId;
   hooks.render();
   try {
     const [room, team] = await Promise.all([
@@ -446,7 +543,10 @@ export async function openRoom(roomId: string): Promise<void> {
       api.getRoomTeam(roomId).catch(() => null),
     ]);
     if (S.roomDetail !== detail) return;
-    S.roomDetail = { room, tasks: [], knowledge: [], team, loading: false, busy: false, error: "" };
+    detail.room = room;
+    detail.team = team;
+    detail.loading = false;
+    await api.connectRoomStream(roomId).catch(() => undefined);
     await refreshRoomSpace(roomId);
   } catch (error) {
     if (S.roomDetail === detail) {
@@ -457,19 +557,51 @@ export async function openRoom(roomId: string): Promise<void> {
   }
 }
 
-export async function refreshRoomSpace(roomId: string): Promise<void> {
+export function onRoomEvent(roomId: string): void {
+  if (S.roomDetail?.room?.id !== roomId) return;
+  if (roomRefreshTimer) window.clearTimeout(roomRefreshTimer);
+  roomRefreshTimer = window.setTimeout(() => {
+    roomRefreshTimer = undefined;
+    void refreshRoomSpace(roomId, true);
+  }, 250);
+}
+
+export function setRoomTab(tab: RoomDetailTab): void {
+  if (!S.roomDetail) return;
+  S.roomDetail.tab = tab;
+  hooks.render();
+}
+
+export function setRoomTaskFilter(filter: "all" | "open" | "in_progress" | "done" | "error" | "cancelled"): void {
+  if (!S.roomDetail) return;
+  S.roomDetail.taskFilter = filter;
+  hooks.render();
+}
+
+export async function refreshRoomSpace(roomId: string, includeMeta = false): Promise<void> {
   const detail = S.roomDetail;
   if (!detail || detail.room?.id !== roomId) return;
   try {
-    const tasksRaw = await api.roomCommand(roomId, "rooms.tasks.list", {}) as { tasks?: unknown[] } | unknown[];
-    const knowledgeRaw = await api.roomCommand(roomId, "rooms.knowledge.list", {}) as { entries?: unknown[] } | unknown[];
+    const [tasksRaw, knowledgeRaw, messages, events, roomMeta] = await Promise.all([
+      api.roomCommand(roomId, "rooms.tasks.list", {}) as Promise<{ tasks?: unknown[] } | unknown[]>,
+      api.roomCommand(roomId, "rooms.knowledge.list", {}) as Promise<{ entries?: unknown[] } | unknown[]>,
+      api.listRoomMessages(roomId, 100).catch(() => detail.messages),
+      api.listRoomEvents(roomId, 100).catch(() => detail.events),
+      includeMeta ? api.getRoom(roomId).catch(() => detail.room) : Promise.resolve(detail.room),
+    ]);
     if (S.roomDetail !== detail || detail.room?.id !== roomId) return;
+    if (roomMeta) {
+      detail.room = roomMeta;
+      detail.team = roomMeta.team ?? detail.team;
+    }
     detail.tasks = Array.isArray(tasksRaw) ? tasksRaw : (tasksRaw?.tasks ?? []);
     detail.knowledge = Array.isArray(knowledgeRaw) ? knowledgeRaw : (knowledgeRaw?.entries ?? []);
-  } catch {
+    detail.messages = messages;
+    detail.events = events;
+    detail.error = "";
+  } catch (error) {
     if (S.roomDetail !== detail || detail.room?.id !== roomId) return;
-    detail.tasks = [];
-    detail.knowledge = [];
+    detail.error = friendlyError(error);
   } finally {
     if (S.roomDetail === detail && detail.room?.id === roomId) {
       detail.loading = false;
@@ -487,35 +619,119 @@ export function roomDetailHtml(): string {
       <div class="empty">${d.loading ? "Загружаем комнату…" : esc(d.error || "Комната не найдена")}</div>`;
   }
   const host = S.hosts.find(h => h.id === room.hostId);
-  const members = room.members?.map(m => memberRow(m, room)).join("") ?? "";
-  const pendingHosts = S.hosts.filter(host => !room.hostConsents?.[host.id] && host.id !== room.hostId);
-  const hostConsent = pendingHosts.length
-    ? `<div class="card" style="padding:12px 14px;margin-bottom:12px">
-        <div class="card-head" style="margin-bottom:8px"><div><h2 style="font-size:13px">Ваши компьютеры в комнате</h2>
-        <div class="muted small">Разрешите использование компьютера, чтобы его можно было добавить в команду комнаты.</div></div></div>
-        ${pendingHosts.map(host => `<div class="row between" style="padding:4px 0">
-          <span>${esc(host.name)}</span>
-          <button class="btn tiny" type="button" data-action="room-enable-host" data-room="${esc(room.id)}" data-host="${esc(host.id)}">Разрешить компьютер</button>
-        </div>`).join("")}
-      </div>`
-    : "";
-  const allTasks = d.tasks.map(t => t as Record<string, unknown>);
-  const childIds = new Set<string>();
-  for (const task of allTasks) {
-    if (typeof task.parentId === "string" && task.parentId) childIds.add(task.id as string);
-  }
-  const tasks = allTasks
-    .filter(task => !childIds.has(task.id as string))
-    .map(task => taskRow(task, room.id, allTasks.filter(child => child.parentId === task.id)))
-    .join("");
-  const knowledge = d.knowledge.map(k => knowledgeRow(k as Record<string, unknown>)).join("");
   const isOwner = room.ownerId === S.auth?.user?.id;
+  const canManage = canManageRoom(room);
+  const tabs: Array<[RoomDetailTab, string]> = [
+    ["chat", `Обсуждение (${d.messages.length})`],
+    ["tasks", `Задачи (${d.tasks.length})`],
+    ["team", `Команда (${room.members?.length ?? 0})`],
+    ["knowledge", `Знания (${d.knowledge.length})`],
+    ["events", `События (${d.events.length})`],
+  ];
+  const errBox = d.error ? `<div class="error-box" style="margin-bottom:10px">${esc(d.error)}</div>` : "";
+  let body = "";
+  if (d.tab === "chat") {
+    const msgs = d.messages.length
+      ? d.messages.map((msg: RoomMessage) => {
+          const badge = msg.kind === "agent" ? '<span class="pill blue">Агент</span>' : msg.kind === "system" ? '<span class="pill">Система</span>' : "";
+          const taskBadge = msg.taskId ? ` <span class="pill">${esc(msg.taskId)}</span>` : "";
+          return `
+            <div class="card" style="padding:10px 12px">
+              <div class="row between" style="margin-bottom:4px">
+                <div class="row" style="gap:6px"><b>${esc(msg.authorName)}</b>${badge}${taskBadge}</div>
+                <span class="muted small">${esc(fmtDateTime(new Date(msg.createdAt).toISOString()))}</span>
+              </div>
+              <div style="white-space:pre-wrap;word-break:break-word">${renderMarkdown(msg.text)}</div>
+            </div>`;
+        }).join("")
+      : '<div class="muted small">Пока нет сообщений. Напишите команде или начните с <code>@лидер</code> для автозапуска задачи.</div>';
+    body = `
+      <div class="stack" style="margin-bottom:12px">${msgs}</div>
+      <div class="card" style="padding:12px">
+        <textarea id="room-msg-input" rows="3" placeholder="Сообщение команде… (начните с @лидер, чтобы создать и запустить задачу)" spellcheck="false">${esc(d.messageDraft)}</textarea>
+        <div class="row between" style="margin-top:8px">
+          ${canManage
+            ? `<label class="row" style="gap:6px;cursor:pointer"><input id="room-msg-leader" type="checkbox" ${d.triggerLeader ? "checked" : ""} data-change="room-msg-leader"><span class="small">Запустить лидером</span></label>`
+            : '<span class="muted small">Участник: сообщения видны всей комнате</span>'}
+          <button class="btn small primary" type="button" data-action="room-msg-send" data-room="${esc(room.id)}" ${d.sending ? "disabled" : ""}>${d.sending ? "Отправка…" : "Отправить"}</button>
+        </div>
+      </div>`;
+  } else if (d.tab === "tasks") {
+    const allTasks = d.tasks.map(t => t as Record<string, unknown>);
+    const topTasks = allTasks.filter(task => !task.parentId);
+    const filtered = d.taskFilter === "all" ? topTasks : topTasks.filter(task => String(task.status ?? "open") === d.taskFilter);
+    const filters: Array<[typeof d.taskFilter, string]> = [
+      ["all", "Все"], ["open", "Открытые"], ["in_progress", "В работе"], ["done", "Готово"], ["error", "Ошибки"], ["cancelled", "Отменены"],
+    ];
+    const tasksHtml = filtered
+      .map(task => taskRowHtml(task, room.id, allTasks.filter(child => child.parentId === task.id), canManage))
+      .join("");
+    body = `
+      <div class="card">
+        <div class="card-head">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            ${filters.map(([key, label]) => `<button class="btn tiny ${d.taskFilter === key ? "primary" : ""}" type="button" data-action="room-task-filter" data-filter="${key}">${label}</button>`).join("")}
+          </div>
+          <button class="btn small primary" type="button" data-action="room-task-create-open" data-room="${esc(room.id)}">+ Задача</button>
+        </div>
+        <div class="stack">${tasksHtml || '<div class="muted small">Нет задач по выбранному фильтру</div>'}</div>
+      </div>`;
+  } else if (d.tab === "team") {
+    const members = room.members?.map(m => memberRow(m, room, isOwner, canManage)).join("") ?? "";
+    const ownHostsHtml = S.hosts.length
+      ? `<div class="card" style="margin-bottom:14px">
+          <div class="card-head"><div><h2 style="font-size:13px">Ваши компьютеры в комнате</h2>
+          <p>Управляйте разрешением на использование ваших компьютеров в этой комнате.</p></div></div>
+          <div class="stack">
+            ${S.hosts.map(item => {
+              const isPrimary = item.id === room.hostId;
+              const consented = Boolean(room.hostConsents?.[item.id]) || isPrimary;
+              return `<div class="row between" style="padding:4px 0">
+                <div><b>${esc(item.name)}</b> <span class="pill ${consented ? "ok" : ""}">${isPrimary ? "Основной" : consented ? "Разрешён" : "Не разрешён"}</span></div>
+                ${isPrimary
+                  ? '<span class="muted small">Ведущий хост</span>'
+                  : consented
+                    ? `<button class="btn tiny danger" type="button" data-action="room-disable-host" data-room="${esc(room.id)}" data-host="${esc(item.id)}">Отозвать</button>`
+                    : `<button class="btn tiny" type="button" data-action="room-enable-host" data-room="${esc(room.id)}" data-host="${esc(item.id)}">Разрешить компьютер</button>`}
+              </div>`;
+            }).join("")}
+          </div>
+        </div>`
+      : "";
+    body = `
+      ${teamCardHtml(room, d.team ?? room.team, canManage)}
+      ${ownHostsHtml}
+      <div class="card">
+        <div class="card-head">
+          <div><h2 style="font-size:13px">Участники</h2><p>${plural(room.members?.length ?? 0, "участник", "участника", "участников")}</p></div>
+          ${canManage ? `<button class="btn small" type="button" data-action="room-invite" data-room="${esc(room.id)}">+ Пригласить</button>` : ""}
+        </div>
+        <div class="stack">${members || '<div class="muted small">Нет участников</div>'}</div>
+      </div>`;
+  } else if (d.tab === "knowledge") {
+    const knowledgeHtml = d.knowledge.map(item => knowledgeRow(item as RoomKnowledgeEntry, room.id, canManage)).join("");
+    body = `
+      <div class="card">
+        <div class="card-head">
+          <div><h2 style="font-size:13px">База знаний</h2><p>${plural(d.knowledge.length, "запись", "записи", "записей")}</p></div>
+          <button class="btn small primary" type="button" data-action="room-knowledge-create-open" data-room="${esc(room.id)}">+ Новая заметка</button>
+        </div>
+        <div class="stack">${knowledgeHtml || '<div class="muted small">Пока нет общих заметок команды</div>'}</div>
+      </div>`;
+  } else {
+    const eventsHtml = d.events.map(eventRow).join("");
+    body = `
+      <div class="card">
+        <div class="card-head"><div><h2 style="font-size:13px">Журнал событий</h2><p>${plural(d.events.length, "событие", "события", "событий")}</p></div></div>
+        <div class="stack">${eventsHtml || '<div class="muted small">Событий пока нет</div>'}</div>
+      </div>`;
+  }
   return `
     <div class="row between" style="margin:14px 0">
       <button class="btn tiny" type="button" data-action="room-back">← Назад к комнатам</button>
       <div class="row">
         <button class="btn tiny" type="button" data-action="room-space-refresh" data-room="${esc(room.id)}">Обновить</button>
-        ${isOwner ? `<button class="btn tiny" type="button" data-action="room-rename-open" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Переименовать</button>` : ""}
+        ${canManage ? `<button class="btn tiny" type="button" data-action="room-rename-open" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Настройки</button>` : ""}
       </div>
     </div>
     <div class="host-card" style="margin-bottom:14px">
@@ -531,24 +747,11 @@ export function roomDetailHtml(): string {
         </div>
       </div>
     </div>
-    ${teamCardHtml(room, d.team ?? room.team)}
-    ${hostConsent}
-    <div class="row" style="gap:14px;align-items:flex-start">
-      <div class="card grow" style="min-width:260px">
-        <div class="card-head"><div><h2 style="font-size:13px">Участники</h2><p>${plural(room.members?.length ?? 0, "участник", "участника", "участников")}</p></div></div>
-        <div class="stack">${members || '<div class="muted small">Нет участников</div>'}</div>
-        <button class="btn small" type="button" data-action="room-invite" data-room="${esc(room.id)}" style="margin-top:10px">+ Пригласить</button>
-      </div>
-      <div class="card grow" style="min-width:260px">
-        <div class="card-head"><div><h2 style="font-size:13px">Задачи</h2><p>${plural(d.tasks.length, "задача", "задачи", "задач")}</p></div></div>
-        <div class="stack">${tasks || '<div class="muted small">Задач нет — создайте первую</div>'}</div>
-        <button class="btn small primary" type="button" data-action="room-task-create-open" data-room="${esc(room.id)}" style="margin-top:10px">+ Задача</button>
-      </div>
-      <div class="card grow" style="min-width:260px">
-        <div class="card-head"><div><h2 style="font-size:13px">Знания</h2><p>${plural(d.knowledge.length, "запись", "записи", "записей")}</p></div></div>
-        <div class="stack">${knowledge || '<div class="muted small">Пока нет общих заметок команды</div>'}</div>
-      </div>
-    </div>`;
+    <div class="tabs" style="margin-bottom:14px;flex-wrap:wrap">
+      ${tabs.map(([id, label]) => `<button type="button" class="${d.tab === id ? "active" : ""}" data-action="room-tab" data-tab="${id}">${esc(label)}</button>`).join("")}
+    </div>
+    ${errBox}
+    ${body}`;
 }
 
 export function openInviteModal(roomId: string): void {
@@ -564,7 +767,7 @@ export function roomInviteModalHtml(): string {
     <div class="modal-backdrop">
       <div class="modal" data-modal="true">
         <div class="modal-head">
-          <div><h2>Пригласить участника</h2><p>Введите email или ID пользователя, который зарегистрирован в MultiTool.</p></div>
+          <div><h2>Пригласить участника</h2><p>Введите email или ID пользователя, который зарегистрирован в AgentDeck.</p></div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
         <label class="field"><span>Email или ID пользователя</span><input id="room-invite-user" data-field="room-invite-user" type="text" value="${esc(m.value)}" placeholder="user@example.com" spellcheck="false" autocomplete="off"></label>
@@ -614,7 +817,8 @@ export async function removeMember(roomId: string, userId: string, name: string)
 
 export function openRoomTaskModal(roomId: string): void {
   if (!roomId) return;
-  S.roomTaskModal = { roomId, title: "", assignee: "", busy: false, error: "" };
+  const room = S.roomDetail?.room?.id === roomId ? S.roomDetail.room : S.rooms.find(item => item.id === roomId);
+  S.roomTaskModal = { roomId, title: "", prompt: "", assignee: "", dispatch: canManageRoom(room), busy: false, error: "" };
   hooks.renderModal();
 }
 
@@ -628,6 +832,8 @@ function roomTeamMembers(roomId: string): RoomTeamActor[] {
 export function roomTaskModalHtml(): string {
   const m = S.roomTaskModal;
   if (!m) return "";
+  const room = S.roomDetail?.room?.id === m.roomId ? S.roomDetail.room : S.rooms.find(item => item.id === m.roomId);
+  const canManage = canManageRoom(room);
   return `
     <div class="modal-backdrop">
       <div class="modal" data-modal="true">
@@ -635,16 +841,18 @@ export function roomTaskModalHtml(): string {
           <div><h2>Новая задача</h2><p>Опишите, что нужно сделать команде в рамках комнаты.</p></div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
-        <label class="field"><span>Текст задачи</span><textarea id="room-task-title" data-field="room-task-title" rows="3" spellcheck="false">${esc(m.title)}</textarea></label>
+        <label class="field"><span>Название задачи</span><input id="room-task-title" data-field="room-task-title" type="text" value="${esc(m.title)}" placeholder="Например: Обновить документацию API" spellcheck="false"></label>
+        <label class="field"><span>Подробности / промпт (необязательно)</span><textarea id="room-task-prompt" data-field="room-task-prompt" rows="4" spellcheck="false">${esc(m.prompt)}</textarea></label>
         ${(() => {
           const members = roomTeamMembers(m.roomId);
           if (!members.length) return "";
           const options = members.map(actor => `<option value="${esc(actor.id)}" ${actor.id === m.assignee ? "selected" : ""}>${esc(actor.label || actor.id)}${actor.model ? ` · ${esc(actor.model)}` : ""}</option>`).join("");
           return `<label class="field"><span>Исполнитель из команды</span>
             <select id="room-task-assignee" data-field="room-task-assignee" data-change="room-task-assignee">
-              <option value="">Не назначен</option>${options}
+              <option value="">Автоматически</option>${options}
             </select></label>`;
         })()}
+        ${canManage ? `<label class="row" style="gap:6px;margin-bottom:10px;cursor:pointer"><input id="room-task-dispatch" type="checkbox" ${m.dispatch ? "checked" : ""} data-change="room-task-dispatch"><span class="small">Сразу запустить через лидера команды</span></label>` : ""}
         ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
         <div class="modal-actions">
           <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
@@ -657,16 +865,25 @@ export function roomTaskModalHtml(): string {
 export async function saveRoomTaskModal(): Promise<void> {
   const m = S.roomTaskModal;
   if (!m || m.busy) return;
-  const input = (document.querySelector("[data-field=room-task-title]") || document.querySelector("#room-task-title")) as HTMLTextAreaElement | null;
-  m.title = (input?.value ?? m.title).trim();
+  const titleEl = (document.querySelector("[data-field=room-task-title]") || document.querySelector("#room-task-title")) as HTMLInputElement | null;
+  const promptEl = (document.querySelector("[data-field=room-task-prompt]") || document.querySelector("#room-task-prompt")) as HTMLTextAreaElement | null;
   const assigneeSelect = (document.querySelector("[data-field=room-task-assignee]") || document.querySelector("#room-task-assignee")) as HTMLSelectElement | null;
+  const dispatchEl = document.querySelector("#room-task-dispatch") as HTMLInputElement | null;
+  m.title = (titleEl?.value ?? m.title).trim();
+  m.prompt = (promptEl?.value ?? m.prompt).trim();
   if (assigneeSelect) m.assignee = assigneeSelect.value;
-  if (!m.title) { m.error = "Введите текст задачи"; hooks.renderModal(); return; }
+  if (dispatchEl) m.dispatch = dispatchEl.checked;
+  if (!m.title) { m.error = "Введите название задачи"; hooks.renderModal(); return; }
   m.busy = true;
   m.error = "";
   hooks.renderModal();
   try {
-    await api.roomCommand(m.roomId, "rooms.tasks.create", { title: m.title, ...(m.assignee ? { assignee: m.assignee } : {}) });
+    await api.roomCommand(m.roomId, "rooms.tasks.create", {
+      title: m.title,
+      ...(m.prompt ? { prompt: m.prompt } : {}),
+      ...(m.assignee ? { assignee: m.assignee } : {}),
+      dispatch: dispatchEl ? m.dispatch : false,
+    });
     if (S.roomTaskModal === m) S.roomTaskModal = null;
     hooks.renderModal();
     showToast("Задача создана");
@@ -682,7 +899,7 @@ export async function saveRoomTaskModal(): Promise<void> {
 
 export async function claimRoomTask(roomId: string, taskId: string): Promise<void> {
   try {
-    await api.roomCommand(roomId, "rooms.tasks.claim", { taskId, agentId: "me" });
+    await api.roomCommand(roomId, "rooms.tasks.claim", { taskId });
     showToast("Задача взята");
     await refreshRoomSpace(roomId);
   } catch (error) {
@@ -692,8 +909,167 @@ export async function claimRoomTask(roomId: string, taskId: string): Promise<voi
 
 export async function finishRoomTask(roomId: string, taskId: string): Promise<void> {
   try {
-    await api.roomCommand(roomId, "rooms.tasks.finish", { taskId, agentId: "me", outcome: "done" });
+    await api.roomCommand(roomId, "rooms.tasks.finish", { taskId, outcome: "done" });
     showToast("Задача завершена");
+    await refreshRoomSpace(roomId);
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export async function cancelRoomTask(roomId: string, taskId: string): Promise<void> {
+  try {
+    await api.roomCommand(roomId, "rooms.tasks.cancel", { taskId });
+    showToast("Задача отменена");
+    await refreshRoomSpace(roomId);
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export async function retryRoomTask(roomId: string, taskId: string): Promise<void> {
+  try {
+    await api.roomCommand(roomId, "rooms.tasks.retry", { taskId });
+    showToast("Задача перезапущена лидером");
+    await refreshRoomSpace(roomId);
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export async function sendRoomMessage(roomId: string): Promise<void> {
+  const d = S.roomDetail;
+  if (!d || d.room?.id !== roomId || d.sending) return;
+  const input = document.getElementById("room-msg-input") as HTMLTextAreaElement | null;
+  const text = (input?.value ?? d.messageDraft).trim();
+  if (!text) return;
+  const triggerLeader = canManageRoom(d.room) && d.triggerLeader;
+  d.sending = true;
+  hooks.render();
+  try {
+    await api.postRoomMessage(roomId, { text, ...(triggerLeader ? { triggerLeader: true } : {}) });
+    d.messageDraft = "";
+    d.triggerLeader = false;
+    await refreshRoomSpace(roomId);
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  } finally {
+    if (S.roomDetail === d) {
+      d.sending = false;
+      hooks.render();
+    }
+  }
+}
+
+export async function openRoomKnowledgeModal(roomId: string, filename: string): Promise<void> {
+  const modal = {
+    mode: "view" as const, roomId, filename, title: filename, content: "", source: "", updatedAt: 0,
+    loading: true, busy: false, error: "",
+  };
+  S.roomKnowledgeModal = modal;
+  hooks.renderModal();
+  try {
+    const doc = await api.readRoomKnowledge(roomId, filename);
+    if (S.roomKnowledgeModal !== modal) return;
+    modal.loading = false;
+    modal.title = doc.title || doc.filename;
+    modal.content = doc.content;
+    modal.source = doc.source;
+    modal.updatedAt = doc.updatedAt;
+    hooks.renderModal();
+  } catch (error) {
+    if (S.roomKnowledgeModal !== modal) return;
+    modal.loading = false;
+    modal.error = friendlyError(error);
+    hooks.renderModal();
+  }
+}
+
+export function openCreateKnowledgeModal(roomId: string): void {
+  S.roomKnowledgeModal = {
+    mode: "create", roomId, filename: "", title: "", content: "", source: "", updatedAt: 0,
+    loading: false, busy: false, error: "",
+  };
+  hooks.renderModal();
+}
+
+export function roomKnowledgeModalHtml(): string {
+  const m = S.roomKnowledgeModal;
+  if (!m) return "";
+  if (m.mode === "create") {
+    return `
+      <div class="modal-backdrop">
+        <div class="modal wide" data-modal="true">
+          <div class="modal-head">
+            <div><h2>Новая заметка</h2><p>Сохранится в базе знаний комнаты и будет доступна агентам.</p></div>
+            <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
+          </div>
+          <label class="field"><span>Заголовок</span><input id="room-kb-title" type="text" value="${esc(m.title)}" placeholder="Например: Архитектурное решение" spellcheck="false"></label>
+          <label class="field"><span>Текст (Markdown)</span><textarea id="room-kb-content" rows="10" spellcheck="false">${esc(m.content)}</textarea></label>
+          ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
+          <div class="modal-actions">
+            <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
+            <button class="btn small primary" type="button" data-action="room-knowledge-save" ${m.busy ? "disabled" : ""}>${m.busy ? "Сохраняем…" : "Сохранить"}</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  const canDelete = canManageRoom(S.roomDetail?.room);
+  return `
+    <div class="modal-backdrop">
+      <div class="modal wide" data-modal="true">
+        <div class="modal-head">
+          <div>
+            <h2>${esc(m.title)}</h2>
+            <p>${[m.filename, m.source, m.updatedAt ? fmtDateTime(new Date(m.updatedAt).toISOString()) : ""].filter(Boolean).map(esc).join(" · ")}</p>
+          </div>
+          <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
+        </div>
+        ${m.loading ? '<div class="muted small">Загружаем документ…</div>' : m.error ? `<div class="error-box">${esc(m.error)}</div>` : `<pre class="code-block" style="max-height:440px;overflow:auto;white-space:pre-wrap" id="room-kb-body">${esc(m.content)}</pre>`}
+        <div class="modal-actions">
+          ${canDelete && !m.loading && !m.error ? `<button class="btn small danger" type="button" data-action="room-knowledge-delete" data-room="${esc(m.roomId)}" data-file="${esc(m.filename)}">Удалить</button>` : ""}
+          ${!m.loading && !m.error ? `<button class="btn small" type="button" data-action="copy-text" data-copy-id="room-kb-body">Копировать</button>` : ""}
+          <button class="btn small primary" type="button" data-action="close-modal">Закрыть</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+export async function saveRoomKnowledgeModal(): Promise<void> {
+  const m = S.roomKnowledgeModal;
+  if (!m || m.busy || m.mode !== "create") return;
+  const titleEl = document.getElementById("room-kb-title") as HTMLInputElement | null;
+  const contentEl = document.getElementById("room-kb-content") as HTMLTextAreaElement | null;
+  m.title = (titleEl?.value ?? m.title).trim();
+  m.content = (contentEl?.value ?? m.content);
+  if (!m.title && !m.content.trim()) { m.error = "Укажите заголовок или текст"; hooks.renderModal(); return; }
+  m.busy = true;
+  m.error = "";
+  hooks.renderModal();
+  try {
+    await api.publishRoomKnowledge(m.roomId, { title: m.title || undefined, content: m.content });
+    if (S.roomKnowledgeModal === m) S.roomKnowledgeModal = null;
+    hooks.renderModal();
+    showToast("Заметка сохранена");
+    await refreshRoomSpace(m.roomId);
+  } catch (error) {
+    if (S.roomKnowledgeModal === m) {
+      m.busy = false;
+      m.error = friendlyError(error);
+      hooks.renderModal();
+    }
+  }
+}
+
+export async function deleteRoomKnowledge(roomId: string, filename: string): Promise<void> {
+  if (!window.confirm(`Удалить заметку «${filename}»?`)) return;
+  try {
+    await api.deleteRoomKnowledge(roomId, filename);
+    if (S.roomKnowledgeModal?.filename === filename) {
+      S.roomKnowledgeModal = null;
+      hooks.renderModal();
+    }
+    showToast("Заметка удалена");
     await refreshRoomSpace(roomId);
   } catch (error) {
     showToast(friendlyError(error), true);
@@ -731,11 +1107,49 @@ export async function joinInvitation(roomId: string): Promise<void> {
   }
 }
 
+export async function declineInvitation(roomId: string): Promise<void> {
+  try {
+    await api.declineRoomInvitation(roomId);
+    showToast("Приглашение отклонено");
+    await loadRooms();
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
 export async function enableRoomHost(roomId: string, hostId: string): Promise<void> {
   try {
     const room = await api.enableRoomHost(roomId, hostId);
     if (S.roomDetail?.room?.id === roomId) S.roomDetail.room = room;
     showToast("Компьютер разрешён для комнаты");
+    if (S.roomTeamModal?.roomId === roomId) await loadRoomTeamCatalog();
+    hooks.render();
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export async function disableRoomHost(roomId: string, hostId: string): Promise<void> {
+  if (!window.confirm("Отозвать разрешение? Компьютер и его агенты будут убраны из команды комнаты.")) return;
+  try {
+    const room = await api.disableRoomHost(roomId, hostId);
+    if (S.roomDetail?.room?.id === roomId) {
+      S.roomDetail.room = room;
+      S.roomDetail.team = room.team;
+    }
+    showToast("Разрешение отозвано");
+    if (S.roomTeamModal?.roomId === roomId) await loadRoomTeamCatalog();
+    hooks.render();
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export async function setMemberRole(roomId: string, userId: string, role: "admin" | "member"): Promise<void> {
+  try {
+    const room = await api.setRoomMemberRole(roomId, userId, role);
+    if (S.roomDetail?.room?.id === roomId) S.roomDetail.room = room;
+    showToast(role === "admin" ? "Участник назначен администратором" : "Права администратора сняты");
     hooks.render();
   } catch (error) {
     showToast(friendlyError(error), true);
@@ -766,8 +1180,14 @@ export async function deleteRoom(roomId: string, name: string): Promise<void> {
 
 export function openRoomRenameModal(roomId: string, current: string): void {
   if (!roomId) return;
-  const known = S.rooms.find(item => item.id === roomId)?.name || S.roomDetail?.room?.name || current || "";
-  S.roomRenameModal = { roomId, name: known, busy: false, error: "" };
+  const known = S.roomDetail?.room?.id === roomId ? S.roomDetail.room : S.rooms.find(item => item.id === roomId);
+  S.roomRenameModal = {
+    roomId,
+    name: known?.name || current || "",
+    projectPath: known?.projectPath || "",
+    busy: false,
+    error: "",
+  };
   hooks.renderModal();
 }
 
@@ -778,10 +1198,11 @@ export function roomRenameModalHtml(): string {
     <div class="modal-backdrop">
       <div class="modal" data-modal="true">
         <div class="modal-head">
-          <div><h2>Переименовать комнату</h2></div>
+          <div><h2>Настройки комнаты</h2></div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
         <label class="field"><span>Название</span><input id="room-rename-name" data-field="room-rename-name" type="text" value="${esc(m.name)}" placeholder="Новое название" spellcheck="false"></label>
+        <label class="field"><span>Папка проекта</span><input id="room-rename-path" data-field="room-rename-path" type="text" value="${esc(m.projectPath)}" placeholder="/path/to/project" spellcheck="false"></label>
         ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
         <div class="modal-actions">
           <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
@@ -794,14 +1215,17 @@ export function roomRenameModalHtml(): string {
 export async function saveRoomRenameModal(): Promise<void> {
   const m = S.roomRenameModal;
   if (!m || m.busy) return;
-  const input = (document.querySelector("[data-field=room-rename-name]") || document.querySelector("#room-rename-name")) as HTMLInputElement | null;
-  m.name = (input?.value ?? m.name).trim();
+  const nameInput = (document.querySelector("[data-field=room-rename-name]") || document.querySelector("#room-rename-name")) as HTMLInputElement | null;
+  const pathInput = (document.querySelector("[data-field=room-rename-path]") || document.querySelector("#room-rename-path")) as HTMLInputElement | null;
+  m.name = (nameInput?.value ?? m.name).trim();
+  m.projectPath = (pathInput?.value ?? m.projectPath).trim();
   if (!m.name) { m.error = "Укажите название"; hooks.renderModal(); return; }
+  if (!m.projectPath) { m.error = "Укажите путь к папке проекта"; hooks.renderModal(); return; }
   m.busy = true;
   m.error = "";
   hooks.renderModal();
   try {
-    await api.renameRoom(m.roomId, m.name);
+    await api.updateRoom(m.roomId, { name: m.name, projectPath: m.projectPath });
     if (S.roomRenameModal === m) S.roomRenameModal = null;
     hooks.renderModal();
     await loadRooms();
@@ -816,6 +1240,11 @@ export async function saveRoomRenameModal(): Promise<void> {
 }
 
 export function closeRoomDetail(): void {
+  if (roomRefreshTimer) {
+    window.clearTimeout(roomRefreshTimer);
+    roomRefreshTimer = undefined;
+  }
+  void api.disconnectRoomStream().catch(() => undefined);
   S.selectedRoomId = "";
   S.roomDetail = null;
   hooks.render();
@@ -989,6 +1418,8 @@ export function roomTeamModalHtml(): string {
     const hostsHtml = user.hosts.length
       ? user.hosts.map(host => {
           const hostId = teamActorId("host", { hostId: host.id });
+          const isOwnHost = host.ownerId === S.auth?.user?.id;
+          const isConsented = host.consented !== false;
           const agentsHtml = host.agents.length
             ? host.agents.map((agent: RoomTeamCatalogAgent) => {
                 const agentActorId = teamActorId("agent", { hostId: host.id, agentId: agent.id });
@@ -1006,15 +1437,22 @@ export function roomTeamModalHtml(): string {
                     </div>
                     <div class="row" style="gap:6px;flex-wrap:nowrap">
                       ${selectedMember && models.length ? `<select data-change="room-team-model" data-actor="${esc(agentActorId)}" title="Модель" style="max-width:190px">${modelOptions}</select>` : ""}
-                      ${teamToggleButton("Харнес", "room-team-toggle-agent", selectedIds.has(agentActorId),
-                        `data-kind="agent" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}"`)}
+                      ${isConsented ? teamToggleButton("Харнес", "room-team-toggle-agent", selectedIds.has(agentActorId),
+                        `data-kind="agent" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}"`) : '<span class="muted small">Нужно согласие владельца</span>'}
                     </div>
                   </div>`;
               }).join("")
             : '<div class="muted small" style="margin-left:14px">На этом компьютере харнесы не найдены</div>';
+          const consentControl = isConsented
+            ? (isOwnHost && host.id !== S.roomDetail?.room?.hostId
+                ? `<button class="btn tiny danger" type="button" data-action="room-disable-host" data-room="${esc(m.roomId)}" data-host="${esc(host.id)}">Отозвать</button>`
+                : '<span class="pill ok">Разрешён</span>')
+            : (isOwnHost
+                ? `<button class="btn tiny" type="button" data-action="room-enable-host" data-room="${esc(m.roomId)}" data-host="${esc(host.id)}">Разрешить</button>`
+                : '<span class="pill warn">Нет согласия владельца</span>');
           return `
             <div class="card" style="padding:10px 12px;margin:6px 0 6px 12px">
-              <div class="row between" style="gap:8px">
+              <div class="row between" style="gap:8px;flex-wrap:wrap">
                 <div class="row" style="gap:8px">
                   <span>🖥</span>
                   <b style="font-size:13px">${esc(host.name)}</b>
@@ -1022,7 +1460,10 @@ export function roomTeamModalHtml(): string {
                   <span class="muted small">${esc(host.platform || "")}${host.version ? " · " + esc(host.version) : ""}</span>
                   ${actorBadge(hostId)}
                 </div>
-                ${teamToggleButton("Компьютер", "room-team-toggle-host", selectedIds.has(hostId), `data-kind="host" data-host="${esc(host.id)}"`)}
+                <div class="row" style="gap:6px">
+                  ${consentControl}
+                  ${isConsented ? teamToggleButton("Компьютер", "room-team-toggle-host", selectedIds.has(hostId), `data-kind="host" data-host="${esc(host.id)}"`) : ""}
+                </div>
               </div>
               <div class="stack" style="margin-top:8px">${agentsHtml}</div>
             </div>`;

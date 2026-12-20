@@ -27,8 +27,8 @@ export interface LeaderExecutor {
   canExec: boolean;
 }
 
-/** Minimal exec-task starter the relay provides to the leader engine. */
-export type LeaderCreateTask = (hostId: string, agentId: string, prompt: string, cwd?: string) => Promise<{ taskId: string }>;
+/** Minimal task starter the relay provides to the leader engine. */
+export type LeaderCreateTask = (hostId: string, agentId: string, prompt: string, cwd?: string, model?: string) => Promise<{ taskId: string }>;
 
 export interface LeaderTaskSpec {
   id: string;
@@ -55,8 +55,12 @@ export interface LeaderEngineDeps {
   room(roomId: string): Room | undefined;
   hosts(): LeaderHostInfo[];
   roomCommand(roomId: string, cmd: string, payload: Record<string, unknown>): Promise<unknown>;
-  /** Starts an exec task on the host (`task.create`) and returns its relay task id. */
-  createTask(hostId: string, agentId: string, prompt: string, cwd?: string): Promise<{ taskId: string }>;
+  /** Starts a task on the host (`task.create`) and returns its relay task id. */
+  createTask(hostId: string, agentId: string, prompt: string, cwd?: string, model?: string): Promise<{ taskId: string }>;
+  /** Optional hook to cancel a running task on its executor host. */
+  cancelTask?(hostId: string, taskId: string): Promise<void>;
+  /** Optional live event emitter for room WebSocket subscribers. */
+  onRoomEvent?(roomId: string, type: string, detail?: Record<string, unknown>): void;
   /** Current relay status of a task; used to catch tasks that finished before registration. */
   taskStatus?(hostId: string, taskId: string): string | undefined;
   /** Decoded stdout/stderr of a task. */
@@ -122,10 +126,8 @@ export function parseAgentActorId(value: string | undefined): { hostId: string; 
 }
 
 function agentCanExec(agent: AgentInfo | undefined): boolean {
-  if (!agent || agent.kind !== "exec") return false;
-  // Multitool runs as desktop connector, not as a CLI exec harness; only agents
-  // that explicitly advertise `exec` can be started through `task.create`.
-  return agent.capabilities?.exec === true;
+  if (!agent) return false;
+  return agent.capabilities?.exec === true || agent.capabilities?.chat === true;
 }
 
 /**
@@ -298,11 +300,20 @@ export function pickLeaderId(team: RoomTeam | undefined, executors: LeaderExecut
   return team?.leader || taskAssignee || undefined;
 }
 
-function buildSubtaskPrompt(parentTitle: string, title: string, explicitPrompt: string | undefined, projectPath: string | undefined): string {
+function buildSubtaskPrompt(
+  parentTitle: string,
+  title: string,
+  explicitPrompt: string | undefined,
+  projectPath: string | undefined,
+  roomContext?: string,
+): string {
   const body = (explicitPrompt ?? title).trim();
-  if (body === parentTitle.trim()) return body;
-  const lines = [body, "", `Общая задача: ${parentTitle.trim()}`];
+  const lines = [body];
+  if (body !== parentTitle.trim()) {
+    lines.push("", `Общая задача: ${parentTitle.trim()}`);
+  }
   if (projectPath) lines.push(`Проект: ${projectPath}`);
+  if (roomContext) lines.push("", "Контекст комнаты:", roomContext);
   return lines.join("\n");
 }
 
@@ -316,6 +327,7 @@ export function planLeaderSubtasks(
   executors: LeaderExecutor[],
   team?: RoomTeam,
   projectPath?: string,
+  roomContext?: string,
 ): LeaderSubtaskPlan[] {
   const eligible = executors.filter(executor => executor.canExec);
   if (!eligible.length) return [];
@@ -341,7 +353,7 @@ export function planLeaderSubtasks(
     const model = step.model || executor.model;
     plans.push({
       title,
-      prompt: buildSubtaskPrompt(task.title, title, step.prompt, projectPath),
+      prompt: buildSubtaskPrompt(task.title, title, step.prompt, projectPath, roomContext),
       assignee: executor.id,
       hostId: executor.hostId,
       agentId: executor.agentId,
@@ -383,6 +395,7 @@ function summarizeOutput(output: string): string {
 export class LeaderEngine {
   private readonly runs = new Map<string, LeaderRun>();
   private readonly tasks = new Map<string, { run: LeaderRun; subtask: LeaderSubtaskState }>();
+  private readonly deferredRestores = new Set<string>();
 
   constructor(private readonly deps: LeaderEngineDeps) {
     this.restoreRuns();
@@ -397,6 +410,12 @@ export class LeaderEngine {
     }
   }
 
+  private roomHostReady(run: LeaderRun): boolean {
+    const room = this.deps.room(run.roomId);
+    if (!room) return true; // Keep legacy behavior when room lookup is absent (e.g. unit tests).
+    return Boolean(this.deps.hosts().find(host => host.id === room.hostId)?.online);
+  }
+
   private restoreRuns(): void {
     const saved = this.deps.loadRuns?.();
     if (!Array.isArray(saved)) return;
@@ -407,26 +426,154 @@ export class LeaderEngine {
           !Array.isArray(run.subtasks) || run.finalized) continue;
       const runKey = `${run.roomId}:${run.parentTaskId}`;
       this.runs.set(runKey, run);
+      // Always re-attach already-running relay tasks immediately so fast events after restart are never missed.
       for (const sub of run.subtasks) {
-        if (!sub?.plan || sub.status === "done" || sub.status === "error") continue;
-        if (sub.status === "running" && sub.relayTaskId) {
-          const status = this.deps.taskStatus?.(sub.plan.hostId, sub.relayTaskId);
-          if (status === "running") {
-            this.tasks.set(`${sub.plan.hostId}/${sub.relayTaskId}`, { run, subtask: sub });
-          } else {
-            void this.failRestoredSubtask(run, sub);
-          }
+        if (sub?.plan && sub.status === "running" && sub.relayTaskId &&
+            this.deps.taskStatus?.(sub.plan.hostId, sub.relayTaskId) === "running") {
+          this.tasks.set(`${sub.plan.hostId}/${sub.relayTaskId}`, { run, subtask: sub });
+        }
+      }
+      if (!this.roomHostReady(run)) {
+        this.deferredRestores.add(runKey);
+        continue;
+      }
+      this.reconcileRun(runKey, run);
+    }
+  }
+
+  private reconcileRun(runKey: string, run: LeaderRun): void {
+    let stillWaiting = false;
+    const hosts = this.deps.hosts();
+    for (const sub of run.subtasks) {
+      if (!sub?.plan || sub.status === "done" || sub.status === "error") continue;
+      if (sub.status === "running" && sub.relayTaskId) {
+        const status = this.deps.taskStatus?.(sub.plan.hostId, sub.relayTaskId);
+        if (status === "running") {
+          this.tasks.set(`${sub.plan.hostId}/${sub.relayTaskId}`, { run, subtask: sub });
+        } else {
+          void this.failRestoredSubtask(run, sub);
+        }
+        continue;
+      }
+      if (sub.status === "pending") {
+        const room = this.deps.room(run.roomId);
+        const targetOnline = !room || Boolean(hosts.find(host => host.id === sub.plan.hostId)?.online);
+        if (!targetOnline) {
+          stillWaiting = true;
           continue;
         }
-        if (sub.status === "pending") {
-          void this.dispatch(run, sub)
-            .then(() => this.finalizeIfDone(run))
-            .catch(error => this.failRestoredSubtask(run, sub, errorText(error)));
-          continue;
+        void this.dispatch(run, sub)
+          .then(() => this.finalizeIfDone(run))
+          .catch(error => this.failRestoredSubtask(run, sub, errorText(error)));
+        continue;
+      }
+      void this.failRestoredSubtask(run, sub);
+    }
+    if (stillWaiting) this.deferredRestores.add(runKey);
+    else this.deferredRestores.delete(runKey);
+  }
+
+  /** Reconcile deferred restored leader runs once a room or executor host reconnects. */
+  onHostConnected(hostId: string): void {
+    if (!this.deferredRestores.size) return;
+    for (const runKey of [...this.deferredRestores]) {
+      const run = this.runs.get(runKey);
+      if (!run || run.finalized) {
+        this.deferredRestores.delete(runKey);
+        continue;
+      }
+      const room = this.deps.room(run.roomId);
+      const relevant = !room || room.hostId === hostId || run.subtasks.some(sub => sub.plan?.hostId === hostId && sub.status !== "done" && sub.status !== "error");
+      if (!relevant || !this.roomHostReady(run)) continue;
+      this.reconcileRun(runKey, run);
+    }
+  }
+
+  activeRelayTask(roomId: string, roomTaskId: string): { hostId: string; relayTaskId: string } | undefined {
+    for (const run of this.runs.values()) {
+      if (run.roomId !== roomId) continue;
+      const sub = run.subtasks.find(item => item.roomTaskId === roomTaskId && item.relayTaskId);
+      if (sub?.relayTaskId) return { hostId: sub.plan.hostId, relayTaskId: sub.relayTaskId };
+    }
+    return undefined;
+  }
+
+  async cancel(roomId: string, parentTaskId: string): Promise<boolean> {
+    const runKey = `${roomId}:${parentTaskId}`;
+    const run = this.runs.get(runKey);
+    if (!run) return false;
+    run.finalized = true;
+    this.deferredRestores.delete(runKey);
+    const toCancel: Array<{ hostId: string; relayTaskId: string }> = [];
+    for (const sub of run.subtasks) {
+      if (sub.relayTaskId && (sub.status === "running" || sub.status === "pending")) {
+        const key = `${sub.plan.hostId}/${sub.relayTaskId}`;
+        this.tasks.delete(key);
+        toCancel.push({ hostId: sub.plan.hostId, relayTaskId: sub.relayTaskId });
+      }
+      if (sub.status === "pending" || sub.status === "running") {
+        sub.status = "error";
+        sub.summary = "Задача отменена";
+        if (sub.roomTaskId) {
+          await this.deps.roomCommand(roomId, "rooms.tasks.cancel", {
+            taskId: sub.roomTaskId, agentId: sub.plan.assignee, summary: "Задача отменена",
+          }).catch(() => undefined);
         }
-        void this.failRestoredSubtask(run, sub);
       }
     }
+    await Promise.allSettled(toCancel.map(item => this.deps.cancelTask?.(item.hostId, item.relayTaskId)));
+    await this.deps.roomCommand(roomId, "rooms.tasks.cancel", {
+      taskId: parentTaskId, agentId: run.leaderId, summary: "Задача отменена пользователем",
+    }).catch(() => undefined);
+    await this.postRoomMessage(roomId, run.leaderId, "agent", `Задача ${parentTaskId} «${run.parentTitle}» отменена.`, parentTaskId);
+    this.runs.delete(runKey);
+    this.persist();
+    this.deps.onRoomEvent?.(roomId, "task.updated", { taskId: parentTaskId, status: "cancelled" });
+    return true;
+  }
+
+  private async postRoomMessage(roomId: string, authorId: string, kind: "agent" | "system", text: string, taskId?: string): Promise<void> {
+    try {
+      await this.deps.roomCommand(roomId, "rooms.messages.post", {
+        authorId,
+        authorName: authorId.startsWith("agent:") ? `Лидер (${authorId.split(":").slice(2).join(":")})` : authorId,
+        kind,
+        text,
+        ...(taskId ? { taskId } : {}),
+      });
+      this.deps.onRoomEvent?.(roomId, "message.created", { taskId });
+    } catch {
+      // Room feed messages are best-effort; never fail the task run for a missing handler.
+    }
+  }
+
+  private async loadRoomContext(roomId: string): Promise<string | undefined> {
+    const sections: string[] = [];
+    try {
+      const kbRaw = await this.deps.roomCommand(roomId, "rooms.knowledge.list", {});
+      const entries = Array.isArray(kbRaw) ? kbRaw : (asObject(kbRaw).entries as unknown[] | undefined) ?? [];
+      const top = entries.slice(0, 5).map(item => {
+        const rec = asObject(item);
+        const title = String(rec.title ?? rec.filename ?? "").trim();
+        const preview = String(rec.preview ?? "").trim().slice(0, 220);
+        return title ? `- ${title}${preview ? `: ${preview}` : ""}` : "";
+      }).filter(Boolean);
+      if (top.length) sections.push("Недавние знания:\n" + top.join("\n"));
+    } catch { /* optional context */ }
+    try {
+      const msgRaw = await this.deps.roomCommand(roomId, "rooms.messages.list", { limit: 6 });
+      const messages = Array.isArray(msgRaw) ? msgRaw : (asObject(msgRaw).messages as unknown[] | undefined) ?? [];
+      const lines = messages.slice(-6).map(item => {
+        const rec = asObject(item);
+        const author = String(rec.authorName ?? rec.authorId ?? "Участник").trim();
+        const text = String(rec.text ?? "").trim().slice(0, 220);
+        return text ? `- ${author}: ${text}` : "";
+      }).filter(Boolean);
+      if (lines.length) sections.push("Последние сообщения комнаты:\n" + lines.join("\n"));
+    } catch { /* optional context */ }
+    if (!sections.length) return undefined;
+    const joined = sections.join("\n\n");
+    return joined.length > 3000 ? joined.slice(0, 2997) + "…" : joined;
   }
 
   private async failRestoredSubtask(run: LeaderRun, sub: LeaderSubtaskState, detail?: string): Promise<void> {
@@ -462,7 +609,8 @@ export class LeaderEngine {
     if (this.runs.has(runKey)) return { started: false, reason: "already-running", parentTaskId };
 
     const executors = deriveLeaderExecutors(room.team, this.deps.hosts());
-    const plan = planLeaderSubtasks(task, executors, room.team, room.projectPath);
+    const roomContext = await this.loadRoomContext(room.id);
+    const plan = planLeaderSubtasks(task, executors, room.team, room.projectPath, roomContext);
     if (!plan.length) return { started: false, reason: "no-executors", parentTaskId };
 
     const leaderId = pickLeaderId(room.team, executors, task.assignee) ?? plan[0].assignee;
@@ -513,6 +661,14 @@ export class LeaderEngine {
       if (sub.status === "error") continue;
       await this.dispatch(run, sub);
     }
+    this.deps.onRoomEvent?.(room.id, "task.updated", { taskId: parentTaskId });
+    await this.postRoomMessage(
+      room.id,
+      run.leaderId,
+      "agent",
+      `Запущена задача ${parentTaskId} «${run.parentTitle}» — подзадач: ${run.subtasks.filter(s => s.roomTaskId).length}.`,
+      parentTaskId,
+    );
     await this.finalizeIfDone(run);
 
     return {
@@ -540,13 +696,14 @@ export class LeaderEngine {
         agentId: sub.plan.assignee,
       }));
       if (claimed.ok === false) throw new Error("не удалось взять подзадачу в работу");
-      const started = asObject(await this.deps.createTask(sub.plan.hostId, sub.plan.agentId, sub.plan.prompt, run.projectPath));
+      const started = asObject(await this.deps.createTask(sub.plan.hostId, sub.plan.agentId, sub.plan.prompt, run.projectPath, sub.plan.model));
       const relayTaskId = typeof started.taskId === "string" ? started.taskId : "";
       if (!relayTaskId) throw new Error("хост исполнителя не вернул идентификатор задачи");
       sub.relayTaskId = relayTaskId;
       sub.status = "running";
       this.tasks.set(`${sub.plan.hostId}/${relayTaskId}`, { run, subtask: sub });
       this.persist();
+      this.deps.onRoomEvent?.(run.roomId, "task.updated", { taskId: sub.roomTaskId, parentTaskId: run.parentTaskId });
       if (run.requestedBy) {
         const host = this.deps.hosts().find(row => row.id === sub.plan.hostId);
         if (host?.ownerId && host.ownerId !== run.requestedBy) {
@@ -676,6 +833,8 @@ export class LeaderEngine {
     if (artifact) sub.artifact = artifact;
     sub.summary = excerpt || "Готово";
     this.persist();
+    if (artifact) this.deps.onRoomEvent?.(run.roomId, "knowledge.updated", { filename });
+    this.deps.onRoomEvent?.(run.roomId, "task.updated", { taskId: sub.roomTaskId, status: "done" });
   }
 
   private async finalizeIfDone(run: LeaderRun): Promise<void> {
@@ -732,5 +891,8 @@ export class LeaderEngine {
     }
     this.runs.delete(`${run.roomId}:${run.parentTaskId}`);
     this.persist();
+    if (artifact) this.deps.onRoomEvent?.(run.roomId, "knowledge.updated", { filename });
+    this.deps.onRoomEvent?.(run.roomId, "task.updated", { taskId: run.parentTaskId, status: outcome });
+    await this.postRoomMessage(run.roomId, run.leaderId, "agent", summaryText, run.parentTaskId);
   }
 }

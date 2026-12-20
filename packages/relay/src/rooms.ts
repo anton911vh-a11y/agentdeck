@@ -24,6 +24,43 @@ function requireRole(room: Room, userId: string, allowed: RoomRole[]): void {
   if (!role || !allowed.includes(role)) throw new ApiError(403, "forbidden", "Недостаточно прав в комнате");
 }
 
+export function pruneHostFromRoom(room: Room, hostId: string): void {
+  if (room.hostConsents) delete room.hostConsents[hostId];
+  const prefix = `agent:${hostId}:`;
+  const hostActor = `host:${hostId}`;
+  const isRemoved = (actorId: string | undefined) => actorId === hostActor || Boolean(actorId?.startsWith(prefix));
+  if (room.team) {
+    if (Array.isArray(room.team.members)) {
+      room.team.members = room.team.members.filter(member => member.hostId !== hostId && !isRemoved(member.id));
+    }
+    if (isRemoved(room.team.leader)) delete room.team.leader;
+    if (room.team.experts) {
+      for (const [skill, actorId] of Object.entries(room.team.experts)) {
+        if (isRemoved(actorId)) delete room.team.experts[skill];
+      }
+    }
+    if (Array.isArray(room.team.subordinates)) {
+      room.team.subordinates = room.team.subordinates.filter(sub => typeof sub !== "string" || !isRemoved(sub));
+    }
+  }
+}
+
+export function pruneUserFromRoom(room: Room, userId: string, ownedHostIds: Set<string>): void {
+  room.members = room.members.filter(member => member.userId !== userId);
+  room.invitations = room.invitations.filter(inv => inv.userId !== userId);
+  const userActor = `user:${userId}`;
+  if (room.team) {
+    if (Array.isArray(room.team.members)) {
+      room.team.members = room.team.members.filter(member =>
+        member.userId !== userId && member.id !== userActor && (!member.hostId || !ownedHostIds.has(member.hostId)));
+    }
+    if (room.team.leader === userActor) delete room.team.leader;
+  }
+  for (const hostId of ownedHostIds) {
+    if (hostId !== room.hostId) pruneHostFromRoom(room, hostId);
+  }
+}
+
 function assertMember(room: Room, userId: string): void {
   requireRole(room, userId, ["owner", "admin", "member"]);
 }
@@ -91,12 +128,18 @@ export class Rooms {
     const room = this.store.snapshot.rooms.find(row => row.id === roomId);
     if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
     requireRole(room, userId, ["owner", "admin"]);
-    const name = field(body, "name", 256).trim();
+    const name = body.name !== undefined ? field(body, "name", 256).trim() : room.name;
+    const projectPath = body.projectPath !== undefined ? field(body, "projectPath", 2048).trim() : room.projectPath;
+    if (!name) throw badRequest("Укажите название комнаты");
+    if (!projectPath) throw badRequest("Укажите путь к папке проекта");
     this.store.update(data => {
       const row = data.rooms.find(item => item.id === roomId);
-      if (row) row.name = name;
+      if (row) {
+        row.name = name;
+        row.projectPath = projectPath;
+      }
     });
-    return structuredClone({ ...room, name });
+    return structuredClone({ ...room, name, projectPath });
   }
 
   remove(roomId: string, userId: string): void {
@@ -147,6 +190,18 @@ export class Rooms {
         }));
   }
 
+  /** Decline an incoming room invitation. */
+  declineInvitation(roomId: string, userId: string): void {
+    const room = this.store.snapshot.rooms.find(row => row.id === roomId);
+    if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
+    const hasInvite = room.invitations.some(inv => inv.userId === userId && !inv.used && isLive(inv.expiresAt));
+    if (!hasInvite) throw new ApiError(404, "not-found", "Действующее приглашение не найдено");
+    this.store.update(data => {
+      const row = data.rooms.find(item => item.id === roomId);
+      if (row) row.invitations = row.invitations.filter(inv => inv.userId !== userId);
+    });
+  }
+
   /** Host owner explicitly consents to using their computer in a room team. */
   enableHost(roomId: string, userId: string, hostId: string): Room {
     const room = this.get(roomId, userId);
@@ -159,6 +214,47 @@ export class Rooms {
       row.hostConsents = { ...(row.hostConsents ?? {}), [hostId]: nowIso() };
     });
     return this.get(roomId, userId);
+  }
+
+  /** Host owner revokes consent to use their computer in a room (and removes it from the team). */
+  disableHost(roomId: string, userId: string, hostId: string): Room {
+    const room = this.get(roomId, userId);
+    const host = this.store.snapshot.hosts.find(row => row.id === hostId);
+    if (!host) throw new ApiError(404, "not-found", "Компьютер не найден");
+    if (host.ownerId !== userId) throw new ApiError(403, "forbidden", "Только владелец компьютера может отозвать разрешение");
+    if (hostId === room.hostId) {
+      throw badRequest("Нельзя отключить основной компьютер комнаты");
+    }
+    this.store.update(data => {
+      const row = data.rooms.find(item => item.id === roomId);
+      if (row) pruneHostFromRoom(row, hostId);
+    });
+    return this.get(roomId, userId);
+  }
+
+  /** Owner can promote/demote room members between admin and member. */
+  setMemberRole(roomId: string, actorId: string, targetId: string, role: unknown): Room {
+    const room = this.store.snapshot.rooms.find(row => row.id === roomId);
+    if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
+    requireRole(room, actorId, ["owner"]);
+    if (role !== "admin" && role !== "member") throw badRequest("Роль должна быть admin или member");
+    if (room.ownerId === targetId) throw badRequest("Нельзя изменить роль владельца комнаты");
+    const member = room.members.find(row => row.userId === targetId);
+    if (!member) throw new ApiError(404, "not-found", "Участник не найден");
+    this.store.update(data => {
+      const row = data.rooms.find(item => item.id === roomId);
+      const target = row?.members.find(item => item.userId === targetId);
+      if (target) target.role = role;
+    });
+    return this.get(roomId, actorId);
+  }
+
+  /** Whether the user holds owner/admin dispatch privileges in this room. */
+  canDispatch(roomId: string, userId: string): boolean {
+    const room = this.store.snapshot.rooms.find(row => row.id === roomId);
+    if (!room) return false;
+    const role = roleOf(room, userId);
+    return role === "owner" || role === "admin";
   }
 
   /** Owner/admin only: task auto-start and leader dispatch. */
@@ -187,9 +283,10 @@ export class Rooms {
     if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
     assertMember(room, userId);
     if (room.ownerId === userId) throw badRequest("Владелец не может покинуть комнату; передайте владение или удалите её");
+    const ownedHostIds = new Set(this.store.snapshot.hosts.filter(host => host.ownerId === userId).map(host => host.id));
     this.store.update(data => {
       const row = data.rooms.find(item => item.id === roomId);
-      if (row) row.members = row.members.filter(member => member.userId !== userId);
+      if (row) pruneUserFromRoom(row, userId, ownedHostIds);
     });
   }
 
@@ -198,9 +295,10 @@ export class Rooms {
     if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
     requireRole(room, actorId, ["owner", "admin"]);
     if (room.ownerId === targetId) throw badRequest("Владельца исключить нельзя");
+    const ownedHostIds = new Set(this.store.snapshot.hosts.filter(host => host.ownerId === targetId).map(host => host.id));
     this.store.update(data => {
       const row = data.rooms.find(item => item.id === roomId);
-      if (row) row.members = row.members.filter(member => member.userId !== targetId);
+      if (row) pruneUserFromRoom(row, targetId, ownedHostIds);
     });
   }
 
@@ -241,16 +339,19 @@ export class Rooms {
     }
     if (body.autoFallback !== undefined && typeof body.autoFallback !== "boolean") throw badRequest("Invalid autoFallback");
     team.autoFallback = body.autoFallback === true;
+    // Normalize leader role before persisting so stale leader flags never remain in store.
+    if (team.members) {
+      team.members = team.members.map(member => {
+        if (team.leader && member.id === team.leader) return { ...member, role: "leader" };
+        if (member.role === "leader") return { ...member, role: "member" };
+        return member;
+      });
+    }
     this.store.update(data => {
       const row = data.rooms.find(item => item.id === roomId);
       if (row) row.team = structuredClone(team);
     });
-    const saved = structuredClone(team);
-    // Mark the leader in the member list and persist the same view for consistency.
-    if (saved.members && saved.leader) {
-      saved.members = saved.members.map(member => member.id === saved.leader ? { ...member, role: "leader" } : member);
-    }
-    return saved;
+    return structuredClone(team);
   }
 
   /** Everything a room member may add to the room team: members, their computers and harnesses. */
@@ -272,11 +373,13 @@ export class Rooms {
               ...(agent.version ? { version: agent.version } : {}),
               models: models.models,
               ...(models.defaultModel ? { defaultModel: models.defaultModel } : {}),
+              canExecute: Boolean(agent.capabilities?.exec || agent.capabilities?.chat),
             };
           });
+          const consented = Boolean(room.hostConsents?.[host.id]) || (host.id === room.hostId && host.ownerId === room.ownerId);
           return {
             id: host.id, name: host.name, platform: host.platform, version: host.version,
-            online: this.hostOnline(host.id), ownerId: host.ownerId, ownerName: member.displayName, agents,
+            online: this.hostOnline(host.id), consented, ownerId: host.ownerId, ownerName: member.displayName, agents,
           };
         });
       return { id: member.userId, displayName: member.displayName, email: member.email, role: member.role, hosts };

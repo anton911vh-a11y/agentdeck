@@ -140,6 +140,7 @@ export interface RoomTeamCatalogAgent {
   version?: string;
   models: string[];
   defaultModel?: string;
+  canExecute?: boolean;
 }
 
 export interface RoomTeamCatalogHost {
@@ -148,6 +149,7 @@ export interface RoomTeamCatalogHost {
   platform: string;
   version: string;
   online: boolean;
+  consented?: boolean;
   ownerId: string;
   ownerName: string;
   agents: RoomTeamCatalogAgent[];
@@ -197,6 +199,46 @@ export interface Room {
   hostConsents?: Record<string, string>;
   team: RoomTeam;
   createdAt: string;
+}
+
+export interface RoomKnowledgeEntry {
+  id: string;
+  path: string;
+  filename: string;
+  updatedAt: number;
+  source: string;
+  title?: string;
+  preview?: string;
+  bytes?: number;
+}
+
+export interface RoomKnowledgeDocument {
+  filename: string;
+  path: string;
+  source: string;
+  updatedAt: number;
+  content: string;
+  bytes: number;
+  title?: string;
+}
+
+export interface RoomMessage {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorRole?: string;
+  kind: "user" | "agent" | "system";
+  text: string;
+  taskId?: string;
+  createdAt: number;
+}
+
+export interface RoomEvent {
+  ts: number;
+  type: string;
+  agent: string;
+  taskId?: string;
+  payload?: Record<string, unknown>;
 }
 
 export interface ChatToolCall {
@@ -315,6 +357,7 @@ export type ClientEvent =
   | { type: "acp-message"; message: unknown }
   | { type: "task-frame"; taskId: string; frame: unknown }
   | { type: "task-stream"; taskId: string; state: "open" | "closed" | "error"; error?: string }
+  | { type: "room-event"; roomId: string; event: Record<string, unknown> }
   | { type: "session-expired" };
 
 export interface DesktopBridge {
@@ -347,12 +390,16 @@ export interface DesktopBridge {
 
   listRooms(): Promise<Room[]>;
   listRoomInvitations(): Promise<RoomInvitationView[]>;
+  declineRoomInvitation(roomId: string): Promise<void>;
   enableRoomHost(roomId: string, hostId: string): Promise<Room>;
+  disableRoomHost(roomId: string, hostId: string): Promise<Room>;
   createRoom(room: { name: string; projectPath: string; hostIds?: string[] }): Promise<Room>;
   getRoom(roomId: string): Promise<Room>;
   renameRoom(roomId: string, name: string): Promise<Room>;
+  updateRoom(roomId: string, patch: { name?: string; projectPath?: string }): Promise<Room>;
   deleteRoom(roomId: string): Promise<void>;
   inviteRoomMember(roomId: string, userId: string): Promise<void>;
+  setRoomMemberRole(roomId: string, userId: string, role: "admin" | "member"): Promise<Room>;
   joinRoom(roomId: string): Promise<Room>;
   leaveRoom(roomId: string): Promise<void>;
   removeRoomMember(roomId: string, userId: string): Promise<void>;
@@ -360,6 +407,14 @@ export interface DesktopBridge {
   setRoomTeam(roomId: string, team: RoomTeam): Promise<RoomTeam>;
   getRoomCatalog(roomId: string): Promise<RoomTeamCatalog>;
   roomCommand(roomId: string, cmd: string, payload?: Record<string, unknown>): Promise<unknown>;
+  readRoomKnowledge(roomId: string, filename: string): Promise<RoomKnowledgeDocument>;
+  publishRoomKnowledge(roomId: string, input: { title?: string; filename?: string; content: string }): Promise<unknown>;
+  deleteRoomKnowledge(roomId: string, filename: string): Promise<void>;
+  listRoomMessages(roomId: string, limit?: number): Promise<RoomMessage[]>;
+  postRoomMessage(roomId: string, input: { text: string; triggerLeader?: boolean; taskId?: string }): Promise<Record<string, unknown>>;
+  listRoomEvents(roomId: string, limit?: number): Promise<RoomEvent[]>;
+  connectRoomStream(roomId: string): Promise<void>;
+  disconnectRoomStream(): Promise<void>;
 
   acpConnect(hostId: string, agentId: string): Promise<void>;
   acpDisconnect(): Promise<void>;

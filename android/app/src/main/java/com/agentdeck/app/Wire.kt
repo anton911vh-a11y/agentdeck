@@ -89,6 +89,7 @@ internal fun List<Agent>.agentOrNull(agentId: String): Agent? = firstOrNull { it
     val id: String, val kind: String = "user", val label: String? = null,
     val userId: String? = null, val hostId: String? = null, val agentId: String? = null,
     val model: String? = null, val role: String? = null,
+    val skills: List<String> = emptyList(),
 )
 @Serializable internal data class RoomTeam(
     val mode: String = "manual", val leader: String? = null,
@@ -100,14 +101,93 @@ internal fun List<Agent>.agentOrNull(agentId: String): Agent? = firstOrNull { it
 @Serializable internal data class Room(
     val id: String, val name: String, val projectPath: String = "",
     val ownerId: String = "", val hostId: String = "", val members: List<RoomMember> = emptyList(),
+    val hostConsents: Map<String, String> = emptyMap(),
     val team: RoomTeam? = null, val createdAt: String = "",
 )
+@Serializable internal data class RoomInvitationView(
+    val roomId: String,
+    val roomName: String = "",
+    val projectPath: String = "",
+    val ownerId: String = "",
+    val invitedBy: String = "",
+    val invitedByName: String? = null,
+    val createdAt: String = "",
+    val expiresAt: String = "",
+)
+@Serializable internal data class RoomTeamCatalogAgent(
+    val id: String,
+    val name: String = "",
+    val kind: String = "exec",
+    val version: String? = null,
+    val models: List<String> = emptyList(),
+    val defaultModel: String? = null,
+    val canExecute: Boolean = true,
+)
+@Serializable internal data class RoomTeamCatalogHost(
+    val id: String,
+    val name: String = "",
+    val platform: String = "",
+    val version: String = "",
+    val online: Boolean = false,
+    val consented: Boolean = true,
+    val ownerId: String = "",
+    val ownerName: String = "",
+    val agents: List<RoomTeamCatalogAgent> = emptyList(),
+)
+@Serializable internal data class RoomTeamCatalogUser(
+    val id: String,
+    val displayName: String = "",
+    val email: String = "",
+    val role: String = "member",
+    val hosts: List<RoomTeamCatalogHost> = emptyList(),
+)
+@Serializable internal data class RoomTeamCatalog(
+    val roomId: String,
+    val users: List<RoomTeamCatalogUser> = emptyList(),
+)
 @Serializable internal data class RoomTask(
-    val id: String, val title: String = "", val status: String = "open",
-    val assignee: String? = null, val outcome: String? = null,
+    val id: String, val title: String = "", val prompt: String? = null, val status: String = "open",
+    val assignee: String? = null, val assigneeName: String? = null, val outcome: String? = null,
     val model: String? = null, val parentId: String? = null,
     val attempts: Int? = null, val maxAttempts: Int? = null,
     val summary: String? = null, val artifact: String? = null,
+    val createdAt: Long? = null,
+)
+@Serializable internal data class RoomKnowledgeEntry(
+    val id: String = "",
+    val path: String = "",
+    val filename: String = "",
+    val updatedAt: Long = 0L,
+    val source: String = "system",
+    val title: String? = null,
+    val preview: String? = null,
+    val bytes: Long? = null,
+)
+@Serializable internal data class RoomKnowledgeDocument(
+    val filename: String,
+    val path: String = "",
+    val source: String = "system",
+    val updatedAt: Long = 0L,
+    val content: String = "",
+    val bytes: Long = 0L,
+    val title: String? = null,
+)
+@Serializable internal data class RoomMessage(
+    val id: String,
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorRole: String? = null,
+    val kind: String = "user",
+    val text: String = "",
+    val taskId: String? = null,
+    val createdAt: Long = 0L,
+)
+@Serializable internal data class RoomEvent(
+    val ts: Long = 0L,
+    val type: String = "",
+    val agent: String = "",
+    val taskId: String? = null,
+    val payload: JsonObject? = null,
 )
 @Serializable internal data class SubagentModelRef(val provider: String, val model: String, val label: String? = null)
 @Serializable internal data class SubagentSettings(

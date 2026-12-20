@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { AcpChannel, AcpHub, HubOptions, HubState, Logger } from "@agentdeck/acp-bridge";
-import type { AgentQuotaInfo, AgentStatus, TunnelFrame } from "@agentdeck/protocol";
+import { randomId, type AgentQuotaInfo, type AgentStatus, type TunnelFrame } from "@agentdeck/protocol";
 import type { Agent } from "./agentRegistry.ts";
 import { loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "./config.ts";
 import { dshAcpArgs, dshBaseArgs, dshEnvironment } from "./dshAgent.ts";
@@ -52,12 +52,22 @@ interface Binding {
   ready: boolean;
 }
 
+interface ActiveTaskRun {
+  taskId: string;
+  agentId: string;
+  sessionId?: string;
+  cancelled: boolean;
+  onChunk: (text: string) => void;
+  cancel: () => Promise<void>;
+}
+
 export class AcpManager {
   private readonly hubs = new Map<string, Promise<ManagedHub>>();
   private readonly providers = new Map<string, ChatProvider>();
   private readonly backends = new Map<string, CustomChatBackend>();
   private readonly channels = new Map<string, Binding>();
   private readonly attaching = new Map<string, Promise<void>>();
+  private readonly activeTasks = new Map<string, ActiveTaskRun>();
   private dshIdleTimer?: NodeJS.Timeout;
   private codexIdleTimer?: NodeJS.Timeout;
   private closing = false;
@@ -92,7 +102,103 @@ export class AcpManager {
   private recordStream(agentId: string, sessionId: string, update: Record<string, unknown>): void {
     if (update.sessionUpdate !== "agent_message_chunk") return;
     const text = asText(asRecord(update.content).text) ?? "";
-    if (text) this.streamedText.set(this.sessionKey(agentId, sessionId), (this.streamedText.get(this.sessionKey(agentId, sessionId)) ?? "") + text);
+    if (!text) return;
+    this.streamedText.set(this.sessionKey(agentId, sessionId), (this.streamedText.get(this.sessionKey(agentId, sessionId)) ?? "") + text);
+    for (const run of this.activeTasks.values()) {
+      if (run.agentId === agentId && run.sessionId === sessionId) run.onChunk(text);
+    }
+  }
+
+  hasTask(taskId: string): boolean {
+    return this.activeTasks.has(taskId);
+  }
+
+  async cancelTask(taskId: string): Promise<{ ok: boolean }> {
+    const run = this.activeTasks.get(taskId);
+    if (!run) throw new HostError("not-found", "Task not found");
+    run.cancelled = true;
+    await run.cancel();
+    return { ok: true };
+  }
+
+  async runTask(
+    agent: Agent,
+    prompt: string,
+    cwd: string,
+    model: string | undefined,
+    emit: (topic: string, payload: unknown) => void,
+  ): Promise<{ taskId: string }> {
+    const resolvedCwd = await validateCwd(cwd, this.workspaces);
+    if (this.closing) throw new HostError("host-offline", "Host is shutting down");
+    const usesBackend = (agent.info.id === "codex" || agent.info.id === "claude" || agent.info.id === "multitool")
+      && agent.info.capabilities.chat === true;
+    if (!usesBackend && agent.info.kind !== "acp") {
+      throw new HostError("bad-request", `${agent.info.name} не поддерживает запуск задач`);
+    }
+    const taskId = randomId("t");
+    const run: ActiveTaskRun = {
+      taskId,
+      agentId: agent.info.id,
+      cancelled: false,
+      onChunk: text => emit("task.output", { taskId, stream: "stdout", data: Buffer.from(text, "utf8").toString("base64") }),
+      cancel: async () => {},
+    };
+    this.activeTasks.set(taskId, run);
+    setImmediate(() => {
+      emit("task.status", { taskId, status: "running", exitCode: null });
+      void (async () => {
+        try {
+          if (usesBackend) {
+            const backend = this.customBackend(agent);
+            await backend.initialize();
+            if (run.cancelled) throw new HostError("cancelled", "Задача отменена");
+            const created = await backend.new({ cwd: resolvedCwd, ...(model ? { model } : {}) });
+            const sessionId = created.sessionId;
+            run.sessionId = sessionId;
+            run.cancel = async () => { await backend.cancel(sessionId).catch(() => {}); };
+            backend.setPermissionMode?.(sessionId, "project");
+            if (run.cancelled) throw new HostError("cancelled", "Задача отменена");
+            const result = await backend.prompt(sessionId, [{ type: "text", text: prompt }]);
+            const status = run.cancelled || result.stopReason === "cancelled"
+              ? "cancelled"
+              : result.stopReason === "error" ? "error" : "done";
+            if (status === "error" && result.error) {
+              emit("task.output", { taskId, stream: "stderr", data: Buffer.from(result.error + "\n", "utf8").toString("base64") });
+            }
+            emit("task.status", { taskId, status, exitCode: status === "done" ? 0 : 1 });
+          } else {
+            const hub = await this.hub(agent);
+            if (run.cancelled) throw new HostError("cancelled", "Задача отменена");
+            const created = asRecord(await hub.request("session/new", { cwd: resolvedCwd, ...(model ? { model } : {}) }));
+            const sessionId = asText(created.sessionId);
+            if (!sessionId) throw new HostError("agent-error", "ACP agent did not return a sessionId");
+            run.sessionId = sessionId;
+            run.cancel = async () => { await hub.request("session/cancel", { sessionId }).catch(() => {}); };
+            hub.setSessionPermissionMode?.(sessionId, "project");
+            if (model) {
+              await hub.request("session/set_config_option", { sessionId, configId: "model", value: model }).catch(() => {});
+            }
+            if (run.cancelled) throw new HostError("cancelled", "Задача отменена");
+            const result = asRecord(await hub.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }));
+            const stopReason = asText(result.stopReason);
+            const status = run.cancelled || stopReason === "cancelled"
+              ? "cancelled"
+              : stopReason === "error" ? "error" : "done";
+            emit("task.status", { taskId, status, exitCode: status === "done" ? 0 : 1 });
+          }
+        } catch (error) {
+          const cancelled = run.cancelled || (error instanceof HostError && error.code === "cancelled");
+          if (!cancelled) {
+            const message = error instanceof Error ? error.message : String(error);
+            emit("task.output", { taskId, stream: "stderr", data: Buffer.from(message + "\n", "utf8").toString("base64") });
+          }
+          emit("task.status", { taskId, status: cancelled ? "cancelled" : "error", exitCode: cancelled ? null : 1 });
+        } finally {
+          this.activeTasks.delete(taskId);
+        }
+      })();
+    });
+    return { taskId };
   }
 
   isSessionBusy(agentId: string, sessionId: string): boolean {
@@ -506,10 +612,19 @@ export class AcpManager {
 
   async stop(id?: string): Promise<void> {
     if (!id) {
-      const ids = new Set([...this.hubs.keys(), ...this.backends.keys()]);
+      const ids = new Set([
+        ...this.hubs.keys(),
+        ...this.backends.keys(),
+        ...[...this.activeTasks.values()].map(task => task.agentId),
+      ]);
       await Promise.all([...ids].map(agentId => this.stop(agentId)));
       return;
     }
+    const matchingTasks = [...this.activeTasks.values()].filter(task => task.agentId === id);
+    await Promise.allSettled(matchingTasks.map(task => {
+      task.cancelled = true;
+      return task.cancel();
+    }));
     if (id === "dsh" && this.dshIdleTimer) {
       clearTimeout(this.dshIdleTimer);
       this.dshIdleTimer = undefined;

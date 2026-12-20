@@ -304,13 +304,28 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       Rooms.closeRoomDetail();
       break;
     case "room-space-refresh":
-      await Rooms.refreshRoomSpace(dataset.room || "");
+      await Rooms.refreshRoomSpace(dataset.room || "", true);
+      break;
+    case "room-tab":
+      Rooms.setRoomTab((dataset.tab as any) || "chat");
+      break;
+    case "room-task-filter":
+      Rooms.setRoomTaskFilter((dataset.filter as any) || "all");
       break;
     case "room-invitation-join":
       await Rooms.joinInvitation(dataset.room || "");
       break;
+    case "room-invitation-decline":
+      await Rooms.declineInvitation(dataset.room || "");
+      break;
     case "room-enable-host":
       await Rooms.enableRoomHost(dataset.room || "", dataset.host || "");
+      break;
+    case "room-disable-host":
+      await Rooms.disableRoomHost(dataset.room || "", dataset.host || "");
+      break;
+    case "room-member-role":
+      await Rooms.setMemberRole(dataset.room || "", dataset.user || "", dataset.role === "admin" ? "admin" : "member");
       break;
     case "room-invite":
       Rooms.openInviteModal(dataset.room || "");
@@ -333,8 +348,29 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "room-task-finish":
       await Rooms.finishRoomTask(dataset.room || "", dataset.task || "");
       break;
+    case "room-task-cancel":
+      await Rooms.cancelRoomTask(dataset.room || "", dataset.task || "");
+      break;
+    case "room-task-retry":
+      await Rooms.retryRoomTask(dataset.room || "", dataset.task || "");
+      break;
     case "room-task-dispatch":
       await Rooms.dispatchRoomTask(dataset.room || "", dataset.task || "");
+      break;
+    case "room-msg-send":
+      await Rooms.sendRoomMessage(dataset.room || "");
+      break;
+    case "room-knowledge-open":
+      await Rooms.openRoomKnowledgeModal(dataset.room || "", dataset.file || "");
+      break;
+    case "room-knowledge-create-open":
+      Rooms.openCreateKnowledgeModal(dataset.room || "");
+      break;
+    case "room-knowledge-save":
+      await Rooms.saveRoomKnowledgeModal();
+      break;
+    case "room-knowledge-delete":
+      await Rooms.deleteRoomKnowledge(dataset.room || "", dataset.file || "");
       break;
     case "room-leave":
       await Rooms.leaveRoom(dataset.room || "", dataset.name || "");
@@ -484,6 +520,8 @@ function bindEvents(): void {
     else if (change === "room-team-model") Rooms.setRoomTeamActorModel(target.dataset.actor || "", value);
     else if (change === "room-team-leader") Rooms.setRoomTeamLeader(value);
     else if (change === "room-task-assignee") { if (S.roomTaskModal) S.roomTaskModal.assignee = value; }
+    else if (change === "room-task-dispatch") { if (S.roomTaskModal) S.roomTaskModal.dispatch = (target as HTMLInputElement).checked; }
+    else if (change === "room-msg-leader") { if (S.roomDetail) S.roomDetail.triggerLeader = (target as HTMLInputElement).checked; }
     else if (change === "model-select") {
       const configId = target.dataset.configId || "";
       void Chat.changeModel(configId, value).catch(error => showToast(friendlyError(error), true));
@@ -504,6 +542,9 @@ function bindEvents(): void {
       case "ws-manual": if (S.workspacesModal) S.workspacesModal.manual = value; break;
       case "room-name": Rooms.setCreateRoomName(value); break;
       case "room-project": Rooms.setCreateRoomPath(value); break;
+      case "room-msg-input": if (S.roomDetail) S.roomDetail.messageDraft = value; break;
+      case "room-kb-title": if (S.roomKnowledgeModal) S.roomKnowledgeModal.title = value; break;
+      case "room-kb-content": if (S.roomKnowledgeModal) S.roomKnowledgeModal.content = value; break;
       case "rename-input": if (S.renameModal) S.renameModal.name = value; break;
       case "newchat-cwd": if (S.newChatModal) S.newChatModal.cwd = value; break;
       case "agent-name": if (S.addAgentModal) S.addAgentModal.name = value; break;
@@ -529,7 +570,7 @@ function bindEvents(): void {
     const target = event.target as HTMLElement;
     if (event.key === "Escape") {
       if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
-        || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal || S.roomTeamModal) {
+        || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal || S.roomKnowledgeModal || S.roomTeamModal) {
         closeModal();
       }
       return;
@@ -555,6 +596,8 @@ function bindEvents(): void {
       Tasks.onTaskFrame(event);
     } else if (event.type === "task-stream") {
       Tasks.onTaskStream(event);
+    } else if (event.type === "room-event") {
+      Rooms.onRoomEvent(event.roomId);
     }
   });
 }

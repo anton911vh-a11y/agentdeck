@@ -97,8 +97,47 @@ it("syncs the agent catalog into an existing room registry without losing the te
   await space.setTeam({ mode: "manual", leader: "agent:h1:zcode", subordinates: [], experts: {} });
   const catalog = await space.syncCatalog([
     { id: "zcode", name: "ZCode", kind: "exec", status: "stopped", capabilities: { exec: true } },
-  ] as Parameters<RoomSpace["syncCatalog"]>[0]);
-  expect(catalog).toMatchObject([{ id: "zcode", harness: "ZCode", capabilities: ["exec"] }]);
-  expect(await space.listAgents()).toMatchObject([{ id: "zcode", harness: "ZCode" }]);
+    { id: "dsh", name: "DeepSeek Harness", kind: "acp", status: "stopped", capabilities: ["acp", "chat"] },
+  ] as unknown as Parameters<RoomSpace["syncCatalog"]>[0]);
+  expect(catalog).toMatchObject([
+    { id: "zcode", harness: "ZCode", capabilities: ["exec"] },
+    { id: "dsh", harness: "DeepSeek Harness", capabilities: ["acp", "chat"] },
+  ]);
+  expect(await space.listAgents()).toHaveLength(2);
   expect(await space.getTeam()).toMatchObject({ mode: "manual", leader: "agent:h1:zcode" });
+});
+
+it("supports knowledge CRUD, cancelTask, room messages, events and serialized writes", async () => {
+  const space = new RoomSpace(home, "room_full");
+  await space.publishKnowledge({ filename: "spec.md", source: "alice", content: "# Spec\nDetailed design notes." });
+  const list = await space.listKnowledge();
+  expect(list).toHaveLength(1);
+  expect(list[0]).toMatchObject({ filename: "spec.md", title: "Spec", source: "alice" });
+  expect(list[0].preview).toContain("Detailed design notes");
+  expect((list[0].bytes ?? 0)).toBeGreaterThan(10);
+
+  const doc = await space.readKnowledge({ filename: "spec.md" });
+  expect(doc.content).toBe("# Spec\nDetailed design notes.");
+  await expect(space.readKnowledge({ filename: "../secret.md" })).rejects.toMatchObject({ code: "bad-request" });
+  await expect(space.readKnowledge({ filename: "missing.md" })).rejects.toMatchObject({ code: "not-found" });
+
+  await space.deleteKnowledge({ filename: "spec.md", source: "alice" });
+  expect(await space.listKnowledge()).toEqual([]);
+
+  const t = await space.createTask({ title: "Long task", createdBy: "user:u1", createdByName: "Alice" });
+  await space.claimTask({ taskId: t.taskId, agentId: "user:u1", assigneeName: "Alice" });
+  expect(await space.cancelTask({ taskId: t.taskId, agentId: "user:u1", summary: "Cancelled by user" }))
+    .toMatchObject({ ok: true, status: "cancelled" });
+  expect(await space.getTask({ taskId: t.taskId })).toMatchObject({ status: "cancelled", outcome: "cancelled" });
+
+  await Promise.all([
+    space.postMessage({ authorId: "u1", authorName: "Alice", kind: "user", text: "Hello room" }),
+    space.postMessage({ authorId: "agent:h1:dsh", authorName: "Leader", kind: "agent", text: "On it", taskId: t.taskId }),
+  ]);
+  const messages = await space.listMessages({ limit: 10 });
+  expect(messages).toHaveLength(2);
+  const events = await space.listEvents({ limit: 20 });
+  expect(events.some(ev => ev.type === "task.cancelled")).toBe(true);
+  expect(events.some(ev => ev.type === "knowledge.deleted")).toBe(true);
+  expect(events.some(ev => ev.type === "message.posted")).toBe(true);
 });

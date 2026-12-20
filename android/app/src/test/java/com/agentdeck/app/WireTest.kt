@@ -175,4 +175,32 @@ class WireTest {
         }""")!!)
         assertEquals("Выделенный фрагмент", branched.seedQuote)
     }
+
+    @Test fun keepsParentRoomTasksAndDecodesRoomSpaceDtos() {
+        val parent = RoomTask(id = "rtask-000001", title = "Parent", status = "in_progress")
+        val child = RoomTask(id = "rtask-000002", title = "Child", status = "open", parentId = "rtask-000001")
+        val solo = RoomTask(id = "rtask-000003", title = "Solo", status = "open")
+        assertEquals(listOf(parent, solo), topLevelRoomTasks(listOf(parent, child, solo)))
+
+        val invite = parseJson("""{"roomId":"r1","roomName":"Backend","projectPath":"/work","ownerId":"u1","invitedBy":"u1","invitedByName":"Owner"}""")!!.decode<RoomInvitationView>()
+        assertEquals("Backend", invite.roomName)
+        assertEquals("Owner", invite.invitedByName)
+
+        val catalog = parseJson("""{"roomId":"r1","users":[{"id":"u1","displayName":"Owner","email":"o@example.com","role":"owner","hosts":[{"id":"h1","name":"Mac","online":true,"consented":false,"ownerId":"u1","agents":[{"id":"dsh","name":"DSH","kind":"acp","models":["deepseek-v4.1-flash"],"defaultModel":"deepseek-v4.1-flash","canExecute":true}]}]}]}""")!!.decode<RoomTeamCatalog>()
+        assertFalse(catalog.users[0].hosts[0].consented)
+        assertTrue(catalog.users[0].hosts[0].agents[0].canExecute)
+
+        val kb = parseJson("""{"id":"kb-1","path":"knowledge/spec.md","filename":"spec.md","updatedAt":1234,"source":"alice","title":"Spec","preview":"Summary","bytes":42}""")!!.decode<RoomKnowledgeEntry>()
+        assertEquals("Spec", kb.title)
+        assertEquals(42L, kb.bytes)
+
+        val doc = parseJson("""{"filename":"spec.md","path":"knowledge/spec.md","source":"alice","updatedAt":1234,"content":"# Spec","bytes":6,"title":"Spec"}""")!!.decode<RoomKnowledgeDocument>()
+        assertEquals("# Spec", doc.content)
+
+        val msg = parseJson("""{"id":"m1","authorId":"u1","authorName":"Alice","kind":"user","text":"Hi","createdAt":1000}""")!!.decode<RoomMessage>()
+        assertEquals("Hi", msg.text)
+
+        val ev = parseJson("""{"ts":1000,"type":"task.created","agent":"Alice","taskId":"rtask-000001"}""")!!.decode<RoomEvent>()
+        assertEquals("task.created", ev.type)
+    }
 }

@@ -172,7 +172,10 @@ async function run(config: HostConfig, home: string): Promise<void> {
         case "workspaces.browse": return browseWorkspaces(config.allowedWorkspaces, optionalString(data.path, "path"));
         case "host.logs": return readHostLogs(home, typeof data.lines === "number" ? data.lines : 200);
         case "git.summary": return gitSummary(string(data.cwd, "cwd"), config.allowedWorkspaces);
-        case "task.cancel": return exec.cancel(string(data.taskId, "taskId"));
+        case "task.cancel": {
+          const taskId = string(data.taskId, "taskId");
+          return acp.hasTask(taskId) ? acp.cancelTask(taskId) : exec.cancel(taskId);
+        }
       }
       switch (frame.cmd) {
         case "agents.update": case "agents.remove": case "agent.start": case "agent.stop": case "ui.bootstrap":
@@ -226,12 +229,17 @@ async function run(config: HostConfig, home: string): Promise<void> {
             return acp.transcript(registry.active(id, "acp"), string(data.sessionId, "sessionId"), seq);
           }
           case "task.create": {
-            const agent = registry.active(id, "exec");
-            if (agent.info.capabilities.exec !== true) {
-              throw new HostError("bad-request", `${agent.info.name} не поддерживает запуск задач из терминала`);
-            }
+            const agent = registry.active(id);
             const cwd = optionalString(data.cwd, "cwd") ?? agent.info.cwd ?? config.allowedWorkspaces[0] ?? homedir();
-            return exec.create(agent, string(data.prompt, "prompt", true), cwd);
+            const model = optionalString(data.model, "model");
+            const prompt = string(data.prompt, "prompt", true);
+            if (agent.info.capabilities.exec === true) {
+              return exec.create(agent, prompt, cwd, model);
+            }
+            if (agent.info.capabilities.chat === true) {
+              return acp.runTask(agent, prompt, cwd, model, (topic, payload) => emit(topic, payload));
+            }
+            throw new HostError("bad-request", `${agent.info.name} не поддерживает запуск задач`);
           }
         }
       });
