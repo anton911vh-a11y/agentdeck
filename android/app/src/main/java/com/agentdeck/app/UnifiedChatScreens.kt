@@ -403,7 +403,7 @@ private fun ChatRoomScreen(
                 TopAppBar(
                     title = {
                         Surface(
-                            onClick = { optionsSheet = true },
+                            onClick = browseApps,
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
@@ -412,9 +412,9 @@ private fun ChatRoomScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(modelLabel, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                Text(state.agent?.appName ?: "Приложение", maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelLarge, modifier = Modifier.widthIn(max = 148.dp))
-                                Icon(Icons.Default.KeyboardArrowDown, "Модель и параметры", Modifier.size(16.dp))
+                                Icon(Icons.Default.KeyboardArrowDown, "Выбрать приложение", Modifier.size(16.dp))
                             }
                         }
                     },
@@ -763,7 +763,7 @@ private fun ChatRoomScreen(
                         ))
                     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 3.dp, bottom = 3.dp),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             Box {
                                 IconButton(onClick = { attachMenu = true }, enabled = ready) {
                                     Icon(painterResource(R.drawable.ic_attach), "Прикрепить", Modifier.size(20.dp))
@@ -793,9 +793,9 @@ private fun ChatRoomScreen(
                             }, enabled = ready) {
                                 Icon(painterResource(R.drawable.ic_mic), "Голосовой ввод", Modifier.size(20.dp))
                             }
-                            AssistChip(onClick = browseApps, label = {
-                                Text(state.agent?.appName ?: "Приложение", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }, trailingIcon = { Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp)) }, shape = CircleShape)
+                            AssistChip(onClick = { optionsSheet = true }, label = {
+                                Text(modelLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+                            }, trailingIcon = { Icon(Icons.Default.KeyboardArrowDown, "Модель и параметры", Modifier.size(16.dp)) }, shape = CircleShape)
                         }
                         if (state.prompting) OutlinedButton(onClick = vm::stop, enabled = state.online && !state.stopping) {
                             Text("Стоп")
