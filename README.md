@@ -40,17 +40,7 @@ Return to the web client and select your computer. Install and sign in to a supp
 
 ## Contributing
 
-Contributions to documentation, setup guides, and platform testing are welcome. If you're new to the project, try the local setup and [open an issue](https://github.com/anton911vh-a11y/agentdeck/issues) if a step is unclear or fails. Include your OS, the version you tried, the steps you took, and the result you expected.
-
-Run the TypeScript checks before submitting changes:
-
-```bash
-npm run typecheck
-npm test
-npm run build
-```
-
-Start with [the architecture overview](docs/SPEC.md) and [protocol reference](docs/PROTOCOL.md) if you're working on the Relay, host, or agent integration.
+Read the [contribution guide](CONTRIBUTING.md) to set up a local checkout, run checks, and open your first pull request. Browse the [good first issues](https://github.com/anton911vh-a11y/agentdeck/labels/good%20first%20issue) for a place to start.
 
 ## License
 
