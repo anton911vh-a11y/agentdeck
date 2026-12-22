@@ -83,9 +83,18 @@ impl LocalProxy {
         }
     }
 
-    #[allow(dead_code)]
     pub fn allow_port(&self, port: u16) {
         self.allowed_ports.lock().unwrap().insert(port);
+    }
+
+    pub fn disallow_port(&self, port: u16) {
+        self.allowed_ports.lock().unwrap().remove(&port);
+    }
+
+    pub fn list_allowed_ports(&self) -> Vec<u16> {
+        let mut ports: Vec<u16> = self.allowed_ports.lock().unwrap().iter().copied().collect();
+        ports.sort_unstable();
+        ports
     }
 
     fn is_port_allowed(&self, port: u16) -> bool {

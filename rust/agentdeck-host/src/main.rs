@@ -2,6 +2,10 @@ mod acp;
 mod chats;
 mod config;
 mod exec;
+mod git_ops;
+mod handoff;
+mod ports;
+mod pr_watch;
 mod protocol;
 mod proxy;
 mod registry;
@@ -14,6 +18,7 @@ use futures_util::{SinkExt, StreamExt};
 use http::header::{HeaderValue, AUTHORIZATION};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
@@ -22,6 +27,13 @@ use url::Url;
 use crate::acp::AcpManager;
 use crate::config::{agentdeck_home, default_workspaces, load_config, save_config, HostConfig};
 use crate::exec::ExecManager;
+use crate::git_ops::{
+    create_checkpoint, create_worktree, git_commit, git_push, list_checkpoints, list_worktrees,
+    remove_worktree, rollback_checkpoint, turn_diff,
+};
+use crate::handoff::handoff_from_payload;
+use crate::ports::{discover_listening_ports, is_valid_preview_port};
+use crate::pr_watch::{create_pull_request, pr_status, PrWatchManager};
 use crate::protocol::{
     now_iso_utc_approx, ui_mount_for, CmdResultFrame, HelloFrame, HostInfo, PairingClaimRequest,
     PairingClaimResponse, PairingHostLite, PongFrame, CONTRACT_VERSION, HOST_ID_HEADER,
@@ -218,7 +230,9 @@ async fn cmd_doctor() -> Result<()> {
 async fn handle_command(
     home: &Path,
     cfg: &mut HostConfig,
-    exec: &ExecManager,
+    proxy: &LocalProxy,
+    exec: &Arc<ExecManager>,
+    pr_watch: &PrWatchManager,
     id: String,
     cmd: &str,
     payload: &Value,
@@ -287,6 +301,172 @@ async fn handle_command(
                 Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
             }
         }
+        "ports.list" => {
+            let allowed = proxy.list_allowed_ports();
+            let ports = discover_listening_ports(&allowed).await;
+            CmdResultFrame::ok(id, json!({ "ports": ports, "allowedPorts": allowed }))
+        }
+        "ports.open" => {
+            let port = payload.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+            if !is_valid_preview_port(port) {
+                return CmdResultFrame::err(id, "bad-request", "Port must be between 1024 and 65535");
+            }
+            proxy.allow_port(port);
+            CmdResultFrame::ok(id, json!({
+                "ok": true,
+                "port": port,
+                "previewUrl": format!("http://localhost:{port}"),
+                "allowedPorts": proxy.list_allowed_ports(),
+            }))
+        }
+        "ports.close" => {
+            let port = payload.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+            proxy.disallow_port(port);
+            CmdResultFrame::ok(id, json!({
+                "ok": true,
+                "port": port,
+                "allowedPorts": proxy.list_allowed_ports(),
+            }))
+        }
+        "git.worktree.list" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            match list_worktrees(cwd, &cfg.allowed_workspaces).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.worktree.create" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+            let base = payload.get("baseBranch").and_then(Value::as_str);
+            match create_worktree(home, cwd, &mut cfg.allowed_workspaces, name, base).await {
+                Ok(res) => {
+                    let _ = save_config(home, cfg);
+                    CmdResultFrame::ok(id, res)
+                }
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.worktree.remove" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let wt_path = payload.get("worktreePath").and_then(Value::as_str).unwrap_or("");
+            match remove_worktree(home, cwd, &cfg.allowed_workspaces, wt_path).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.checkpoint.create" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("default");
+            let label = payload.get("label").and_then(Value::as_str);
+            match create_checkpoint(cwd, &cfg.allowed_workspaces, session_id, label).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.checkpoint.list" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("default");
+            match list_checkpoints(cwd, &cfg.allowed_workspaces, session_id).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.checkpoint.diff" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let from_oid = payload.get("fromOid").and_then(Value::as_str).unwrap_or("");
+            let to_oid = payload.get("toOid").and_then(Value::as_str);
+            match turn_diff(cwd, &cfg.allowed_workspaces, from_oid, to_oid).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.checkpoint.rollback" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("default");
+            let target_oid = payload.get("targetOid").and_then(Value::as_str).unwrap_or("");
+            match rollback_checkpoint(cwd, &cfg.allowed_workspaces, session_id, target_oid).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.commit" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let message = payload.get("message").and_then(Value::as_str).unwrap_or("");
+            let add_all = payload.get("addAll").and_then(Value::as_bool).unwrap_or(true);
+            match git_commit(cwd, &cfg.allowed_workspaces, message, add_all).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.push" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let remote = payload.get("remote").and_then(Value::as_str);
+            let branch = payload.get("branch").and_then(Value::as_str);
+            let set_upstream = payload.get("setUpstream").and_then(Value::as_bool).unwrap_or(false);
+            match git_push(cwd, &cfg.allowed_workspaces, remote, branch, set_upstream).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+            }
+        }
+        "git.pr.create" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+            let body = payload.get("body").and_then(Value::as_str);
+            let base = payload.get("base").and_then(Value::as_str);
+            let draft = payload.get("draft").and_then(Value::as_bool).unwrap_or(false);
+            match create_pull_request(cwd, &cfg.allowed_workspaces, title, body, base, draft).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "agent-error", msg),
+            }
+        }
+        "git.pr.status" => {
+            let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let pr = payload.get("pr").and_then(Value::as_str);
+            match pr_status(cwd, &cfg.allowed_workspaces, pr).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "agent-error", msg),
+            }
+        }
+        "git.pr.watch.start" => match pr_watch.start(cfg, exec.clone(), payload) {
+            Ok(res) => CmdResultFrame::ok(id, res),
+            Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+        },
+        "git.pr.watch.list" => CmdResultFrame::ok(id, pr_watch.list()),
+        "git.pr.watch.stop" => {
+            let watch_id = payload.get("watchId").and_then(Value::as_str).unwrap_or("");
+            match pr_watch.stop(watch_id) {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err(msg) => CmdResultFrame::err(id, "not-found", msg),
+            }
+        }
+        "chats.handoff" => match handoff_from_payload(payload) {
+            Ok(pkt) => {
+                let run_now = payload.get("run").and_then(Value::as_bool).unwrap_or(false);
+                if run_now {
+                    let mut req = json!({
+                        "agentId": pkt.to_agent,
+                        "prompt": pkt.handoff_prompt,
+                    });
+                    if let Some(cwd) = payload.get("cwd").and_then(Value::as_str) {
+                        req["cwd"] = Value::String(cwd.to_string());
+                    }
+                    if let Some(model) = payload.get("model").and_then(Value::as_str) {
+                        req["model"] = Value::String(model.to_string());
+                    }
+                    match exec.create(cfg, &req) {
+                        Ok(task) => CmdResultFrame::ok(id, json!({ "handoff": pkt, "task": task })),
+                        Err((code, msg)) => CmdResultFrame::err(id, code, msg),
+                    }
+                } else {
+                    match serde_json::to_value(pkt) {
+                        Ok(v) => CmdResultFrame::ok(id, v),
+                        Err(e) => CmdResultFrame::err(id, "internal", e.to_string()),
+                    }
+                }
+            }
+            Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
+        },
         "task.create" => match exec.create(cfg, payload) {
             Ok(res) => CmdResultFrame::ok(id, res),
             Err((code, msg)) => CmdResultFrame::err(id, code, msg),
@@ -323,7 +503,8 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let proxy = LocalProxy::new(out_tx.clone());
-    let exec = ExecManager::new(out_tx.clone());
+    let exec = Arc::new(ExecManager::new(out_tx.clone()));
+    let pr_watch = PrWatchManager::new(out_tx.clone());
     let acp = AcpManager::new(out_tx.clone());
 
     let hello = HelloFrame {
@@ -388,7 +569,7 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
                                 let id = frame.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                                 let cmd = frame.get("cmd").and_then(Value::as_str).unwrap_or("");
                                 let payload = frame.get("payload").unwrap_or(&Value::Null);
-                                let result = handle_command(home, cfg, &exec, id, cmd, payload).await;
+                                let result = handle_command(home, cfg, &proxy, &exec, &pr_watch, id, cmd, payload).await;
                                 if let Ok(line) = serde_json::to_string(&result) {
                                     let _ = out_tx.send(line);
                                 }
@@ -431,6 +612,7 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
 
     proxy.disconnect();
     exec.stop_all();
+    pr_watch.stop_all();
     acp.disconnect();
     run_result
 }

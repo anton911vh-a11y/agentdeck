@@ -473,6 +473,108 @@ async fn rooms_events_list(state: State<'_, ClientState>, room_id: String, limit
 }
 
 #[tauri::command]
+async fn hosts_ports_list(state: State<'_, ClientState>, host_id: String) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::GET, &format!("/v1/hosts/{host_id}/ports"), None).await
+}
+
+#[tauri::command]
+async fn hosts_port_open(state: State<'_, ClientState>, host_id: String, port: u16) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/ports/{port}/open"), Some(json!({}))).await
+}
+
+#[tauri::command]
+async fn hosts_port_close(state: State<'_, ClientState>, host_id: String, port: u16) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::DELETE, &format!("/v1/hosts/{host_id}/ports/{port}"), None).await
+}
+
+#[tauri::command]
+async fn hosts_worktree_create(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/worktrees"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_checkpoint_create(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/checkpoints"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_checkpoint_diff(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/checkpoints/diff"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_checkpoint_rollback(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/checkpoints/rollback"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_git_commit(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/commit"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_git_push(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/push"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_pr_create(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/pr"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_pr_watch_start(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/git/pr/watches"), Some(input)).await
+}
+
+#[tauri::command]
+async fn hosts_chat_handoff(state: State<'_, ClientState>, host_id: String, input: Value) -> Result<Value, String> {
+    let host_id = path_id(&host_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/chats/handoff"), Some(input)).await
+}
+
+#[tauri::command]
+async fn guest_links_create(state: State<'_, ClientState>, input: Value) -> Result<Value, String> {
+    state.api(reqwest::Method::POST, "/v1/guest-links", Some(input)).await
+}
+
+#[tauri::command]
+async fn guest_links_list(state: State<'_, ClientState>) -> Result<Value, String> {
+    state.api(reqwest::Method::GET, "/v1/guest-links", None).await
+}
+
+#[tauri::command]
+async fn guest_links_revoke(state: State<'_, ClientState>, link_id: String) -> Result<Value, String> {
+    let link_id = path_id(&link_id)?;
+    state.api(reqwest::Method::DELETE, &format!("/v1/guest-links/{link_id}"), None).await
+}
+
+#[tauri::command]
+async fn guest_request_approve(state: State<'_, ClientState>, link_id: String, req_id: String) -> Result<Value, String> {
+    let link_id = path_id(&link_id)?;
+    let req_id = path_id(&req_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/guest-links/{link_id}/requests/{req_id}/approve"), Some(json!({}))).await
+}
+
+#[tauri::command]
+async fn guest_request_dismiss(state: State<'_, ClientState>, link_id: String, req_id: String) -> Result<Value, String> {
+    let link_id = path_id(&link_id)?;
+    let req_id = path_id(&req_id)?;
+    state.api(reqwest::Method::POST, &format!("/v1/guest-links/{link_id}/requests/{req_id}/dismiss"), Some(json!({}))).await
+}
+
+#[tauri::command]
 fn app_open_external(url: String) -> Result<(), String> {
     desktop_url::open(&url)
 }
@@ -505,6 +607,23 @@ fn main() {
             rooms_messages_list,
             rooms_messages_post,
             rooms_events_list,
+            hosts_ports_list,
+            hosts_port_open,
+            hosts_port_close,
+            hosts_worktree_create,
+            hosts_checkpoint_create,
+            hosts_checkpoint_diff,
+            hosts_checkpoint_rollback,
+            hosts_git_commit,
+            hosts_git_push,
+            hosts_pr_create,
+            hosts_pr_watch_start,
+            hosts_chat_handoff,
+            guest_links_create,
+            guest_links_list,
+            guest_links_revoke,
+            guest_request_approve,
+            guest_request_dismiss,
             app_open_external,
         ])
         .run(tauri::generate_context!())

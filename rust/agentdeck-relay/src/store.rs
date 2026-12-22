@@ -142,6 +142,35 @@ pub struct RoomRecord {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestMessageRequest {
+    pub id: String,
+    pub author_name: String,
+    pub text: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestLinkRecord {
+    pub id: String,
+    pub token_hash: String,
+    pub owner_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    pub label: String,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub revoked: bool,
+    #[serde(default)]
+    pub pending_requests: Vec<GuestMessageRequest>,
+    #[serde(default)]
+    pub shared_messages: Vec<Value>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoreData {
     #[serde(default)]
@@ -154,6 +183,8 @@ pub struct StoreData {
     pub hosts: Vec<HostRecord>,
     #[serde(default)]
     pub rooms: Vec<RoomRecord>,
+    #[serde(default)]
+    pub guest_links: Vec<GuestLinkRecord>,
 }
 
 pub struct Store {

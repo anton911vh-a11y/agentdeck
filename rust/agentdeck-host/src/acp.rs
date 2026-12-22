@@ -257,6 +257,26 @@ impl AcpManager {
         let Some(agent_id) = self.channel_agent.lock().unwrap().get(channel_id).cloned() else {
             return;
         };
+        if let (Some(method), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id").cloned()) {
+            let params = msg.get("params").unwrap_or(&Value::Null);
+            if method == "x/chats/handoff" {
+                let resp = match crate::handoff::handoff_from_payload(params) {
+                    Ok(pkt) => json!({ "jsonrpc": "2.0", "id": id, "result": pkt }),
+                    Err(err) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": err } }),
+                };
+                if let Ok(line) = serde_json::to_string(&resp) {
+                    send_json(&self.out, json!({ "type": "acp.frame", "channelId": channel_id, "data": line }));
+                }
+                return;
+            }
+            if let Some(res) = crate::chats::handle_local_chat_rpc(&agent_id, method, params) {
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": res });
+                if let Ok(line) = serde_json::to_string(&resp) {
+                    send_json(&self.out, json!({ "type": "acp.frame", "channelId": channel_id, "data": line }));
+                }
+                return;
+            }
+        }
         let hubs = self.hubs.lock().unwrap();
         let Some(hub) = hubs.get(&agent_id) else {
             return;
