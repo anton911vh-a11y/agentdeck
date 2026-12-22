@@ -4,6 +4,12 @@ AgentDeck is a self-hosted remote control for AI coding agents. Start a session 
 
 [Downloads](https://github.com/anton911vh-a11y/agentdeck/releases) · [Self-hosting](#self-hosting) · [Contributing](#contributing) · [Announcement](https://github.com/anton911vh-a11y/agentdeck/discussions/4) · [Русский](README.ru.md)
 
+## Demo
+
+![Local AgentDeck demo showing a healthy Relay, successful pairing, and the host coming online](docs/media/agentdeck-local-demo.gif)
+
+This demo summarizes a verified local run. Follow the [quickstart](#try-it-locally) to reproduce it.
+
 ## What you can do
 
 - Connect to Codex, Claude Code, OpenCode, Antigravity, DeepSeek Harness, and other supported agents from Android, a browser, or a desktop client. Features vary by agent and client.
