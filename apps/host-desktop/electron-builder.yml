@@ -23,6 +23,7 @@ publish:
   provider: github
   owner: anton911vh-a11y
   repo: agentdeck
+  channel: host
   releaseType: release
 artifactName: AgentDeck-Host-${version}-${os}-${arch}.${ext}
 protocols:

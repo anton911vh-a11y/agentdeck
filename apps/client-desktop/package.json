@@ -1,6 +1,6 @@
 {
   "name": "@agentdeck/client-desktop",
-  "version": "0.0.40",
+  "version": "0.0.41",
   "private": true,
   "description": "AgentDeck Desktop — настольный клиент для управления AI-агентами на удалённых компьютерах (macOS, Windows, Linux)",
   "author": "AgentDeck",
@@ -19,7 +19,7 @@
     "dist:linux": "npm run build && electron-builder --config electron-builder.yml --linux"
   },
   "dependencies": {
-    "@agentdeck/protocol": "0.0.40",
+    "@agentdeck/protocol": "0.0.41",
     "electron-updater": "^6.8.11",
     "ws": "^8.18.0"
   },

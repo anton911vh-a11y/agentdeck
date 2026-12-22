@@ -17,6 +17,7 @@ publish:
   provider: github
   owner: anton911vh-a11y
   repo: agentdeck
+  channel: desktop
   releaseType: release
 artifactName: AgentDeck-Desktop-${version}-${os}-${arch}.${ext}
 mac:

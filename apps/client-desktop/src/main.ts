@@ -121,6 +121,7 @@ function createMainWindow(): void {
 function setupAutoUpdater(): void {
   if (!app.isPackaged) return;
   try {
+    autoUpdater.channel = "desktop";
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.on("error", () => {});

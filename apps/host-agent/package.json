@@ -1,6 +1,6 @@
 {
   "name": "@agentdeck/host-agent",
-  "version": "0.0.40",
+  "version": "0.0.41",
   "private": true,
   "type": "module",
   "bin": {
@@ -8,8 +8,8 @@
   },
   "main": "./src/main.ts",
   "dependencies": {
-    "@agentdeck/acp-bridge": "0.0.40",
-    "@agentdeck/protocol": "0.0.40",
+    "@agentdeck/acp-bridge": "0.0.41",
+    "@agentdeck/protocol": "0.0.41",
     "ws": "^8.18.0"
   },
   "scripts": {

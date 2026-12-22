@@ -90,6 +90,8 @@ jobs:
           find apps/host-desktop/release apps/client-desktop/release -maxdepth 1 -type f \( \
             -name '*.dmg' -o -name '*.zip' -o -name '*.exe' \
             -o -name '*.AppImage' -o -name '*.deb' \
+            -o -name '*.blockmap' -o -name 'host*.yml' -o -name 'desktop*.yml' \
+            -o -name 'latest*.yml' \
           \) -exec cp {} artifacts/ \;
           ls -lh artifacts
 

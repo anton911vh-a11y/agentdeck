@@ -33,6 +33,7 @@ let startInTray = false;
 function setupAutoUpdater(): void {
   if (!app.isPackaged) return;
   try {
+    autoUpdater.channel = "host";
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.on("error", () => {});
