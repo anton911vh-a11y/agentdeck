@@ -2,7 +2,7 @@
 
 AgentDeck is a self-hosted remote control for AI coding agents. Start a session on your computer, then follow its progress, send a prompt, or respond to a permission request from your phone or another computer.
 
-[Downloads](https://github.com/anton911vh-a11y/agentdeck/releases) · [Self-hosting](#self-hosting) · [Contributing](#contributing) · [Русский](README.ru.md)
+[Downloads](https://github.com/anton911vh-a11y/agentdeck/releases) · [Self-hosting](#self-hosting) · [Contributing](#contributing) · [Announcement](https://github.com/anton911vh-a11y/agentdeck/discussions/4) · [Русский](README.ru.md)
 
 ## What you can do
 

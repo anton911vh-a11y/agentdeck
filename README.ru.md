@@ -1,6 +1,6 @@
 # AgentDeck — пульт для DeepSeek Harness, Antigravity, Codex, Claude Code, OpenCode и MultiTool
 
-[English](README.md)
+[Анонс проекта](https://github.com/anton911vh-a11y/agentdeck/discussions/4) · [English](README.md)
 
 Android-приложение + Web/PWA-клиент + настольный клиент для компьютера + self-hosted Relay-сервер + настольное приложение и демон для компьютера (macOS, Windows, Linux). Позволяет с телефона из любой точки мира управлять ИИ-агентами, запущенными на ваших компьютерах за NAT.
 
