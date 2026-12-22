@@ -505,7 +505,9 @@ describe("relay API and tunnel", () => {
     expect(pwaHtml).not.toMatch(/\son(?:click|change)=/i);
     const appJs = await env.api("/app.js");
     expect(appJs.status).toBe(200);
-    expect(await appJs.text()).toContain("refreshAccessToken");
+    const appSource = await appJs.text();
+    expect(appSource).toContain("refreshAccessToken");
+    expect(() => new Function(appSource)).not.toThrow();
     expect((await env.api("/manifest.webmanifest")).status).toBe(200);
     expect((await env.api("/sw.js")).status).toBe(200);
 

@@ -178,13 +178,16 @@ function connectWs() {
   const ws = new WebSocket(proto + '//' + location.host + '/v1/acp/' + encodeURIComponent(S.hostId) + '/' + encodeURIComponent(S.agentId));
   S.ws = ws;
   ws.onopen = async () => {
+    if (S.ws !== ws) return;
     try {
       await rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'agentdeck-pwa', version: '1.0' } });
+      if (S.ws !== ws) return;
       const [listRes, optRes, permRes] = await Promise.all([
         rpc('x/chats/list', {}),
         rpc('x/chats/options', {}).catch(() => ({})),
         rpc('x/permissions', {}).catch(() => null),
       ]);
+      if (S.ws !== ws) return;
       S.chats = listRes.chats || [];
       if (optRes.configOptions) S.options = optRes.configOptions;
       if (optRes.quota) S.quota = optRes.quota;
@@ -192,10 +195,14 @@ function connectWs() {
         S.approvals = permRes.permissions.map(p => ({ id: p.id, method: 'session/request_permission', params: p.params }));
       }
       S.err = '';
-    } catch (e) { S.err = e.message; }
+    } catch (e) {
+      if (S.ws !== ws) return;
+      S.err = e.message;
+    }
     render();
   };
   ws.onmessage = ev => {
+    if (S.ws !== ws) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.id !== undefined && !m.method) {
       const p = S.pending.get(m.id); S.pending.delete(m.id);
@@ -228,7 +235,11 @@ function connectWs() {
       if (rid) { S.approvals = S.approvals.filter(x => x.id !== rid); render(); }
     }
   };
-  ws.onclose = () => { S.ws = null; render(); };
+  ws.onclose = () => {
+    if (S.ws !== ws) return;
+    S.ws = null;
+    render();
+  };
 }
 
 function disconnectRoomWs() {
@@ -387,7 +398,7 @@ function applyOpenedRoom(r) {
     if (m.thinking) out.push({ role: 'thinking', text: m.thinking });
     (m.tools || []).forEach(t => out.push({
       role: 'tool', toolId: t.id, title: t.title || t.name, status: t.status || '',
-      detail: [t.input, t.output].filter(Boolean).join('\n'),
+      detail: [t.input, t.output].filter(Boolean).join('\\n'),
     }));
     if (m.text || (m.images && m.images.length)) out.push({ role: m.role, text: m.text || '', images: m.images || [] });
     return out;
