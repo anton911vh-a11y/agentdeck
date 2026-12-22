@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AgentDeck Host",
+  "version": "0.0.41",
+  "identifier": "com.agentdeck.host",
+  "build": {
+    "frontendDist": "../../apps/host-desktop/dist/renderer"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "AgentDeck Host",
+        "width": 1040,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 640,
+        "backgroundColor": "#0b1220"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
+}

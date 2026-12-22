@@ -1,0 +1,22 @@
+[package]
+name = "agentdeck-host-tauri"
+version = "0.0.41"
+edition = "2021"
+description = "Tauri v2 desktop shell for AgentDeck Host (replaces ~120MB Electron bundle)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process"] }
+url = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

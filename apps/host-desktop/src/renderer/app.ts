@@ -1,10 +1,46 @@
 import type { ActionResult, AgentDeckBridge, AgentView, DesktopState } from "../shared.ts";
 
-declare global {
-  interface Window { agentdeck: AgentDeckBridge }
+interface TauriGlobal {
+  core?: { invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+  event?: { listen: <T = unknown>(event: string, cb: (e: { payload: T }) => void) => Promise<() => void> };
 }
 
-const api = window.agentdeck;
+declare global {
+  interface Window { agentdeck?: AgentDeckBridge; __TAURI__?: TauriGlobal }
+}
+
+function createBridge(): AgentDeckBridge {
+  if (window.agentdeck) return window.agentdeck;
+  const tauri = window.__TAURI__;
+  if (tauri?.core?.invoke) {
+    const invoke = tauri.core.invoke;
+    const listen = <T>(name: string, cb: (payload: T) => void) => {
+      let unlisten: (() => void) | undefined;
+      void tauri.event?.listen<T>(name, e => cb(e.payload)).then(fn => { unlisten = fn; });
+      return () => { unlisten?.(); };
+    };
+    return {
+      getState: () => invoke<DesktopState>("state_get"),
+      onState: cb => listen<DesktopState>("state", cb),
+      onNavigate: cb => listen<string>("navigate", cb),
+      pair: input => invoke<ActionResult>("host_pair", { input }),
+      unpair: () => invoke<ActionResult>("host_unpair"),
+      rescan: () => invoke<ActionResult>("host_rescan"),
+      updateHostName: name => invoke<ActionResult>("host_rename", { name }),
+      addWorkspace: () => Promise.resolve({ ok: false, error: "Добавление папки через диалог пока доступно в Electron-версии" }),
+      removeWorkspace: path => invoke<ActionResult>("workspace_remove", { path }),
+      updateSettings: settings => invoke<ActionResult>("settings_update", { settings }),
+      clearDeepLink: () => Promise.resolve({ ok: true }),
+      openLogsFolder: () => invoke<ActionResult>("logs_open_folder"),
+      copyText: text => navigator.clipboard?.writeText(text).then(() => ({ ok: true }), () => ({ ok: false, error: "Clipboard unavailable" })) ?? Promise.resolve({ ok: false }),
+      openExternal: url => invoke<ActionResult>("app_open_external", { url }),
+      quit: () => invoke<void>("app_quit"),
+    };
+  }
+  throw new Error("AgentDeck desktop bridge is unavailable");
+}
+
+const api = createBridge();
 const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 let state: DesktopState | null = null;
