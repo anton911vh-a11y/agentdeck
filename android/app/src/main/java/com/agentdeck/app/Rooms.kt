@@ -161,6 +161,26 @@ internal class RoomsViewModel(private val relay: Relay) : ActionViewModel() {
         }
     }
 
+    val adminUsers = MutableStateFlow<List<AdminUserSummary>>(emptyList())
+    val adminUsersLoading = MutableStateFlow(false)
+    val adminUsersError = MutableStateFlow<String?>(null)
+
+    fun loadAdminUsers() {
+        if (adminUsersLoading.value) return
+        adminUsersLoading.value = true
+        adminUsersError.value = null
+        viewModelScope.launch {
+            try {
+                adminUsers.value = relay.request("GET", "/v1/admin/users")["users"].decode<List<AdminUserSummary>>()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                adminUsersError.value = e.russian()
+            } finally {
+                adminUsersLoading.value = false
+            }
+        }
+    }
+
     fun loadHosts() {
         if (hostsLoading.value) return
         hostsLoading.value = true
@@ -470,7 +490,7 @@ private fun canManageRoom(room: Room, userId: String): Boolean {
 }
 
 @Composable
-internal fun RoomsScreen(vm: RoomsViewModel, ownerId: String, openDrawer: () -> Unit) {
+internal fun RoomsScreen(vm: RoomsViewModel, ownerId: String, isServerAdmin: Boolean = false, openDrawer: () -> Unit) {
     val state = vm.state.observe()
     val detail = vm.detail.observe()
     val action = vm.action.observe()
@@ -498,7 +518,7 @@ internal fun RoomsScreen(vm: RoomsViewModel, ownerId: String, openDrawer: () -> 
         }
     }) {
         if (active != null) {
-            RoomDetailContent(vm, active, detail, action.busy, action.error, ownerId, onEdit = { editing = active })
+            RoomDetailContent(vm, active, detail, action.busy, action.error, ownerId, isServerAdmin, onEdit = { editing = active })
         } else {
             ErrorText(state.error ?: action.error)
             LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -699,6 +719,7 @@ private fun RoomDetailContent(
     busy: Boolean,
     actionError: String?,
     ownerId: String,
+    isServerAdmin: Boolean,
     onEdit: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -723,7 +744,7 @@ private fun RoomDetailContent(
 
     val tabs = listOf(
         "Чат (${d?.messages?.size ?: 0})",
-        "Задачи (${d?.tasks?.size ?: 0})",
+        "Выполнения (${d?.tasks?.size ?: 0})",
         "Команда (${room.members.size})",
         "Знания (${d?.knowledge?.size ?: 0})",
         "События (${d?.events?.size ?: 0})",
@@ -742,14 +763,26 @@ private fun RoomDetailContent(
 
         when (tabIndex) {
             0 -> {
-                // Shared room discussion feed
+                // Chat-first room feed with inline execution status and bottom composer
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     val messages = d?.messages.orEmpty()
+                    val allTasks = d?.tasks.orEmpty()
+                    val taskById = remember(allTasks) { allTasks.associateBy { it.id } }
+                    val shownTaskIds = remember(messages, taskById) {
+                        messages.mapNotNull { it.taskId }.filter { taskById.containsKey(it) }.toSet()
+                    }
+                    val activeTasks = allTasks.filter { it.parentId.isNullOrBlank() && it.status == "in_progress" && it.id !in shownTaskIds }
+                    val agentChips = remember(room.team) {
+                        room.team?.members.orEmpty()
+                            .filter { it.kind == "agent" && !it.agentId.isNullOrBlank() }
+                            .mapNotNull { it.agentId }
+                            .distinct()
+                    }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (messages.isEmpty()) {
                             item {
                                 Text(
-                                    "Пока нет сообщений. Напишите команде или начните с @лидер, чтобы создать и запустить задачу.",
+                                    "Пишите команды прямо в чат: используйте @лидер или имя агента (например @codex) — работа запустится без создания задач вручную.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(vertical = 12.dp),
@@ -757,6 +790,7 @@ private fun RoomDetailContent(
                             }
                         }
                         items(messages, key = { it.id }) { msg ->
+                            val linkedTask = msg.taskId?.let { taskById[it] }
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -770,32 +804,100 @@ private fun RoomDetailContent(
                                         Text(formatRoomTime(msg.createdAt), style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    if (msg.taskId?.isNotBlank() == true) {
-                                        Text("Задача: ${msg.taskId}", style = MaterialTheme.typography.labelSmall,
+                                    MarkdownMessage(msg.text)
+                                    if (linkedTask != null) {
+                                        val children = allTasks.filter { it.parentId == linkedTask.id }
+                                        val progress = if (children.isNotEmpty()) " (${children.count { it.status == "done" }}/${children.size} шаг.)" else ""
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                            shape = MaterialTheme.shapes.small,
+                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        ) {
+                                            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        "${taskStatusLabel(linkedTask.status)}$progress",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (linkedTask.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    if (canManage && linkedTask.status == "in_progress") {
+                                                        TextButton(onClick = { vm.cancelTask(room.id, linkedTask.id) }, enabled = !busy) { Text("Остановить") }
+                                                    } else if (canManage && (linkedTask.status == "error" || linkedTask.status == "cancelled")) {
+                                                        TextButton(onClick = { vm.retryTask(room.id, linkedTask.id) }, enabled = !busy) { Text("Повторить") }
+                                                    }
+                                                }
+                                                if (!linkedTask.summary.isNullOrBlank()) {
+                                                    Text(linkedTask.summary.take(240), style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                    } else if (msg.taskId?.isNotBlank() == true) {
+                                        Text("Выполнение: ${msg.taskId}", style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary)
                                     }
-                                    MarkdownMessage(msg.text)
+                                }
+                            }
+                        }
+                        if (activeTasks.isNotEmpty()) {
+                            item {
+                                Text("Выполняется сейчас", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                            }
+                            items(activeTasks, key = { "active-${it.id}" }) { task ->
+                                val children = allTasks.filter { it.parentId == task.id }
+                                val progress = if (children.isNotEmpty()) " (${children.count { it.status == "done" }}/${children.size} шаг.)" else ""
+                                Card(Modifier.fillMaxWidth()) {
+                                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(task.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${taskStatusLabel(task.status)}$progress", style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        if (canManage) {
+                                            TextButton(onClick = { vm.cancelTask(room.id, task.id) }, enabled = !busy) { Text("Стоп") }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     if (canManage) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             FilterChip(
                                 selected = msgTriggerLeader,
                                 onClick = { msgTriggerLeader = !msgTriggerLeader },
-                                label = { Text("Запустить лидером") },
+                                label = { Text(if (msgTriggerLeader) "Команда агентам" else "Сообщение") },
                             )
-                            Text("или @лидер", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            AssistChip(
+                                onClick = {
+                                    val prefix = "@лидер "
+                                    if (!msgDraft.startsWith(prefix)) msgDraft = prefix + msgDraft
+                                },
+                                label = { Text("@лидер") },
+                            )
+                            agentChips.forEach { agentId ->
+                                AssistChip(
+                                    onClick = {
+                                        val prefix = "@$agentId "
+                                        if (!msgDraft.startsWith(prefix)) msgDraft = prefix + msgDraft
+                                    },
+                                    label = { Text("@$agentId") },
+                                )
+                            }
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = msgDraft,
                             onValueChange = { msgDraft = it },
-                            placeholder = { Text("Сообщение команде…") },
+                            placeholder = { Text(if (msgTriggerLeader) "Команда для агентов…" else "Сообщение или команда (@лидер)…") },
                             modifier = Modifier.weight(1f),
                             maxLines = 3,
                         )
@@ -1090,10 +1192,60 @@ private fun RoomDetailContent(
 
     if (inviteOpen) {
         var target by remember { mutableStateOf("") }
+        var query by remember { mutableStateOf("") }
+        val serverUsers = vm.adminUsers.observe()
+        val serverUsersLoading = vm.adminUsersLoading.observe()
+        val serverUsersError = vm.adminUsersError.observe()
+        LaunchedEffect(isServerAdmin) {
+            if (isServerAdmin) vm.loadAdminUsers()
+        }
+        val memberIds = remember(room.members) { room.members.map { it.userId }.toSet() }
+        val candidates = remember(serverUsers, memberIds, ownerId, query) {
+            val q = query.trim().lowercase()
+            serverUsers.filter { user ->
+                user.id != ownerId && user.id !in memberIds &&
+                    (q.isEmpty() || user.displayName.lowercase().contains(q) || user.email.lowercase().contains(q))
+            }
+        }
         AlertDialog(
             onDismissRequest = { inviteOpen = false },
             title = { Text("Пригласить участника") },
-            text = { Field(target, { target = it }, "Email или ID пользователя") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isServerAdmin) {
+                        Text("Пользователи сервера", style = MaterialTheme.typography.labelMedium)
+                        Field(query, { query = it }, "Поиск по имени или email")
+                        when {
+                            serverUsersLoading -> Busy()
+                            !serverUsersError.isNullOrBlank() -> ErrorText(serverUsersError)
+                            candidates.isEmpty() -> Text(
+                                if (query.isNotBlank()) "Никто не найден по запросу." else "Все пользователи сервера уже в комнате.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            else -> candidates.forEach { u ->
+                                Card(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(u.displayName.ifBlank { u.email }, style = MaterialTheme.typography.bodyMedium)
+                                            Text(u.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        TextButton(enabled = !busy, onClick = {
+                                            vm.invite(room.id, u.id) { inviteOpen = false }
+                                        }) { Text("Пригласить") }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Field(target, { target = it }, if (isServerAdmin) "Или email / ID вручную" else "Email или ID пользователя")
+                }
+            },
             confirmButton = {
                 TextButton(enabled = target.isNotBlank() && !busy, onClick = {
                     vm.invite(room.id, target) { inviteOpen = false }

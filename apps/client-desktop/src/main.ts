@@ -268,6 +268,7 @@ function registerIpc(): void {
     client.removeProfile(typeof origin === "string" ? origin : ""));
 
   ipcMain.handle("hosts:list", () => client.listHosts());
+  ipcMain.handle("admin:users", () => client.listAdminUsers());
   ipcMain.handle("hosts:pairingCode", () => client.createPairingCode());
   ipcMain.handle("hosts:rename", (_event, hostId: unknown, name: unknown) =>
     client.renameHost(String(hostId ?? ""), String(name ?? "")));

@@ -1,8 +1,66 @@
-export interface User {
-  id: string;
-  email: string;
-  displayName: string;
-  role?: "admin" | "user";
+import type {
+  AdminUserSummary,
+  AgentCapabilities as ProtocolAgentCapabilities,
+  AgentConfig,
+  AgentInfo as ProtocolAgentInfo,
+  AgentQuotaInfo,
+  ChatImageAttachment,
+  ChatMessage as ProtocolChatMessage,
+  ChatOpenResult as ProtocolChatOpenResult,
+  ChatSummary as ProtocolChatSummary,
+  ChatToolCall,
+  HostLogsResult,
+  HostSummary as ProtocolHostSummary,
+  QuotaAutoContinueInfo,
+  Room as ProtocolRoom,
+  RoomEvent,
+  RoomInvitationView,
+  RoomKnowledgeDocument,
+  RoomKnowledgeEntry,
+  RoomMember,
+  RoomMessage,
+  RoomRole,
+  RoomTeam,
+  RoomTeamActor,
+  RoomTeamActorKind,
+  RoomTeamCatalog,
+  RoomTeamCatalogAgent,
+  RoomTeamCatalogHost,
+  RoomTeamCatalogUser,
+  RoomTeamMode,
+  TaskInfo as ProtocolTaskInfo,
+  UsageLimitWindow,
+  User as ProtocolUser,
+  WorkspaceBrowseEntry,
+  WorkspaceBrowseResult as ProtocolWorkspaceBrowseResult,
+} from "@agentdeck/protocol";
+
+export type {
+  AdminUserSummary,
+  AgentConfig as AgentDraft,
+  ChatImageAttachment as ChatImage,
+  ChatToolCall,
+  HostLogsResult as HostLogs,
+  RoomEvent,
+  RoomInvitationView,
+  RoomKnowledgeDocument,
+  RoomKnowledgeEntry,
+  RoomMember,
+  RoomMessage,
+  RoomRole,
+  RoomTeam,
+  RoomTeamActor,
+  RoomTeamActorKind,
+  RoomTeamCatalog,
+  RoomTeamCatalogAgent,
+  RoomTeamCatalogHost,
+  RoomTeamCatalogUser,
+  RoomTeamMode,
+  UsageLimitWindow as QuotaWindow,
+  WorkspaceBrowseEntry,
+};
+
+export interface User extends Omit<ProtocolUser, "createdAt"> {
   createdAt?: string;
 }
 
@@ -37,37 +95,16 @@ export interface BootstrapData {
   auth: AuthState;
 }
 
-export interface AgentCapabilities {
-  acp?: boolean;
-  webUi?: boolean;
-  remoteControl?: boolean;
-  chat?: boolean;
-  exec?: boolean;
-}
+export type AgentCapabilities = Partial<ProtocolAgentCapabilities>;
 
-export interface AgentInfo {
-  id: string;
-  name: string;
+export interface AgentInfo extends Omit<ProtocolAgentInfo, "kind" | "status" | "builtin" | "capabilities"> {
   kind: "acp" | "exec" | string;
   status: "running" | "stopped" | "starting" | "error" | string;
   builtin?: boolean;
-  version?: string;
-  lastError?: string | null;
   capabilities?: AgentCapabilities;
-  cwd?: string;
-  allowedWorkspaces?: string[];
-  command?: string;
-  args?: string[];
 }
 
-export interface HostSummary {
-  id: string;
-  name: string;
-  platform: string;
-  version: string;
-  online: boolean;
-  lastSeen?: string | null;
-  pairedAt: string;
+export interface HostSummary extends Omit<ProtocolHostSummary, "agents"> {
   agents: AgentInfo[];
 }
 
@@ -78,253 +115,38 @@ export interface PairingInfo {
   origin: string;
 }
 
-export interface HostLogs {
-  path: string;
-  lines: string[];
-}
-
-export interface WorkspaceBrowseEntry {
-  name: string;
-  path: string;
-  isDir: boolean;
-}
-
-export interface WorkspaceBrowseResult {
-  path: string;
+export interface WorkspaceBrowseResult extends Omit<ProtocolWorkspaceBrowseResult, "parent"> {
   parent: string | null;
-  entries: WorkspaceBrowseEntry[];
-  roots: string[];
-  drives?: string[];
 }
 
-export interface TaskInfo {
-  id: string;
-  hostId: string;
-  agentId: string;
+export interface TaskInfo extends Omit<ProtocolTaskInfo, "status"> {
   status: "running" | "done" | "error" | "cancelled" | string;
-  exitCode?: number | null;
-  startedAt: string;
-  finishedAt?: string | null;
-  bytes?: number;
 }
 
-export type RoomRole = "owner" | "admin" | "member";
-export type RoomTeamMode = "manual" | "auto";
-
-export interface RoomMember {
-  userId: string;
-  displayName: string;
-  email: string;
-  role: RoomRole;
-  joinedAt: string;
-}
-
-export type RoomTeamActorKind = "user" | "host" | "agent";
-
-export interface RoomTeamActor {
-  id: string;
-  kind: RoomTeamActorKind;
-  label?: string;
-  userId?: string;
-  hostId?: string;
-  agentId?: string;
-  model?: string;
-  role?: "leader" | "member" | "expert";
-  skills?: string[];
-}
-
-export interface RoomTeamCatalogAgent {
-  id: string;
-  name: string;
-  kind: string;
-  version?: string;
-  models: string[];
-  defaultModel?: string;
-  canExecute?: boolean;
-}
-
-export interface RoomTeamCatalogHost {
-  id: string;
-  name: string;
-  platform: string;
-  version: string;
-  online: boolean;
-  consented?: boolean;
-  ownerId: string;
-  ownerName: string;
-  agents: RoomTeamCatalogAgent[];
-}
-
-export interface RoomTeamCatalogUser {
-  id: string;
-  displayName: string;
-  email: string;
-  role: RoomRole;
-  hosts: RoomTeamCatalogHost[];
-}
-
-export interface RoomTeamCatalog {
-  roomId: string;
-  users: RoomTeamCatalogUser[];
-}
-
-export interface RoomTeam {
-  mode: RoomTeamMode;
-  leader?: string;
-  members?: RoomTeamActor[];
-  subordinates?: Array<string | { harness: string; ids?: string[] }>;
-  experts?: Record<string, string>;
-  autoFallback?: boolean;
-}
-
-export interface RoomInvitationView {
-  roomId: string;
-  roomName: string;
-  projectPath: string;
-  ownerId: string;
-  invitedBy: string;
-  invitedByName?: string;
-  createdAt: string;
-  expiresAt: string;
-}
-
-export interface Room {
-  id: string;
-  name: string;
-  projectPath: string;
-  ownerId: string;
-  hostId: string;
-  members: RoomMember[];
+export interface Room extends Omit<ProtocolRoom, "invitations"> {
   invitations?: unknown[];
-  hostConsents?: Record<string, string>;
-  team: RoomTeam;
-  createdAt: string;
 }
 
-export interface RoomKnowledgeEntry {
-  id: string;
-  path: string;
-  filename: string;
-  updatedAt: number;
-  source: string;
-  title?: string;
-  preview?: string;
-  bytes?: number;
-}
-
-export interface RoomKnowledgeDocument {
-  filename: string;
-  path: string;
-  source: string;
-  updatedAt: number;
-  content: string;
-  bytes: number;
-  title?: string;
-}
-
-export interface RoomMessage {
-  id: string;
-  authorId: string;
-  authorName: string;
-  authorRole?: string;
-  kind: "user" | "agent" | "system";
-  text: string;
-  taskId?: string;
-  createdAt: number;
-}
-
-export interface RoomEvent {
-  ts: number;
-  type: string;
-  agent: string;
-  taskId?: string;
-  payload?: Record<string, unknown>;
-}
-
-export interface ChatToolCall {
-  id: string;
-  name: string;
-  title?: string;
-  status?: string;
-  input?: string;
-  output?: string;
-}
-
-export interface ChatImage {
-  data: string;
-  mimeType: string;
-  name?: string;
-}
-
-export interface ChatMessage {
-  id: string;
+export interface ChatMessage extends Omit<ProtocolChatMessage, "role"> {
   role: "user" | "assistant" | "system" | "tool" | string;
-  text: string;
-  thinking?: string;
-  tools?: ChatToolCall[];
-  images?: ChatImage[];
-  at?: string;
 }
 
-export interface ChatSummary {
-  id: string;
-  title: string;
-  preview?: string;
-  cwd: string;
-  updatedAt?: string;
+export interface ChatSummary extends Omit<ProtocolChatSummary, "source"> {
   source: string;
-  agentId: string;
-  model?: string;
-  project?: string;
-  projectPath?: string;
-  main?: boolean;
-  order?: number;
 }
 
-export interface QuotaWindow {
-  id?: string;
-  group?: string;
-  label: string;
-  usedPercent: number;
-  windowMinutes?: number;
-  resetsAt?: string;
-}
-
-export interface QuotaAutoContinue {
-  enabled: boolean;
-  scheduledAt?: string;
+export interface QuotaAutoContinue extends Omit<QuotaAutoContinueInfo, "status"> {
   status?: string;
-  reason?: string;
 }
 
-export interface AgentQuota {
-  exhausted: boolean;
-  warning?: boolean;
-  warningMessage?: string;
-  planType?: string;
-  summary?: string;
-  resetsAt?: string;
-  windows?: QuotaWindow[];
-  creditsBalance?: string;
+export interface AgentQuota extends Omit<AgentQuotaInfo, "windows" | "autoContinue"> {
+  windows?: UsageLimitWindow[];
   autoContinue?: QuotaAutoContinue;
 }
 
-export interface ChatOpenResult {
-  sessionId: string;
-  title?: string;
-  cwd: string;
-  messages: ChatMessage[];
-  configOptions?: unknown[];
+export interface ChatOpenResult extends Omit<ProtocolChatOpenResult, "quota" | "permissionMode"> {
   quota?: AgentQuota;
-  truncated?: boolean;
-  readOnly?: boolean;
-  canTakeover?: boolean;
-  canFork?: boolean;
-  autoApprove?: boolean;
   permissionMode?: string;
-  notice?: string;
-  forkedFrom?: string;
-  seedQuote?: string;
 }
 
 export interface AttachedFile {
@@ -341,15 +163,6 @@ export interface LoginInput {
   password: string;
   displayName?: string;
   register?: boolean;
-}
-
-export interface AgentDraft {
-  name: string;
-  kind: "acp" | "exec";
-  command: string;
-  args?: string[];
-  cwd?: string;
-  env?: Record<string, string>;
 }
 
 export type ClientEvent =
@@ -369,17 +182,18 @@ export interface DesktopBridge {
   removeProfile(origin: string): Promise<AuthState>;
 
   listHosts(): Promise<HostSummary[]>;
+  listAdminUsers(): Promise<AdminUserSummary[]>;
   createPairingCode(): Promise<PairingInfo>;
   renameHost(hostId: string, name: string): Promise<void>;
   deleteHost(hostId: string): Promise<void>;
   getWorkspaces(hostId: string): Promise<string[]>;
   updateWorkspaces(hostId: string, allowedWorkspaces: string[]): Promise<string[]>;
   browseWorkspaces(hostId: string, path?: string): Promise<WorkspaceBrowseResult>;
-  getHostLogs(hostId: string, lines?: number): Promise<HostLogs>;
+  getHostLogs(hostId: string, lines?: number): Promise<HostLogsResult>;
   rescanAgents(hostId: string): Promise<AgentInfo[]>;
   agentControl(hostId: string, agentId: string, action: "start" | "stop"): Promise<unknown>;
-  addAgent(hostId: string, draft: AgentDraft): Promise<AgentInfo>;
-  updateAgent(hostId: string, agentId: string, patch: Partial<AgentDraft> & { enabled?: boolean }): Promise<AgentInfo>;
+  addAgent(hostId: string, draft: AgentConfig): Promise<AgentInfo>;
+  updateAgent(hostId: string, agentId: string, patch: Partial<AgentConfig> & { enabled?: boolean }): Promise<AgentInfo>;
   removeAgent(hostId: string, agentId: string): Promise<void>;
 
   createTask(hostId: string, agentId: string, prompt: string, cwd?: string): Promise<TaskInfo>;

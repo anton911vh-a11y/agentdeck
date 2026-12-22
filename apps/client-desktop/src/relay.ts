@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import type { ProfileStore, SessionTokens } from "./store.ts";
 import type {
+  AdminUserSummary,
   AgentDraft, AgentInfo, AuthState, ChatOpenResult, ChatSummary, ClientEvent, HealthInfo, HostLogs, HostSummary,
   PairingInfo, Room, RoomEvent, RoomInvitationView, RoomKnowledgeDocument, RoomMessage, RoomTeam, RoomTeamCatalog,
   TaskInfo, User, WorkspaceBrowseResult,
@@ -531,6 +532,11 @@ export class RelayClient {
 
   async deleteRoom(roomId: string): Promise<void> {
     await this.request("DELETE", `/v1/rooms/${encodeURIComponent(roomId)}`);
+  }
+
+  async listAdminUsers(): Promise<AdminUserSummary[]> {
+    const data = await this.request("GET", "/v1/admin/users");
+    return Array.isArray(data.users) ? data.users as AdminUserSummary[] : [];
   }
 
   async inviteRoomMember(roomId: string, userId: string): Promise<void> {

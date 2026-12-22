@@ -330,6 +330,9 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "room-invite":
       Rooms.openInviteModal(dataset.room || "");
       break;
+    case "room-invite-pick":
+      await Rooms.inviteUserById(dataset.user || "", dataset.label || "");
+      break;
     case "room-invite-save":
       await Rooms.saveInviteModal();
       break;
@@ -356,6 +359,12 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       break;
     case "room-task-dispatch":
       await Rooms.dispatchRoomTask(dataset.room || "", dataset.task || "");
+      break;
+    case "room-msg-chip":
+      Rooms.insertRoomMention(dataset.mention || "");
+      break;
+    case "room-msg-toggle-command":
+      Rooms.toggleRoomCommandMode();
       break;
     case "room-msg-send":
       await Rooms.sendRoomMessage(dataset.room || "");
@@ -549,6 +558,8 @@ function bindEvents(): void {
       case "room-name": Rooms.setCreateRoomName(value); break;
       case "room-project": Rooms.setCreateRoomPath(value); break;
       case "room-msg-input": if (S.roomDetail) S.roomDetail.messageDraft = value; break;
+      case "room-invite-search": Rooms.setInviteQuery(value); break;
+      case "room-invite-user": if (S.roomInviteModal) S.roomInviteModal.value = value; break;
       case "room-kb-title": if (S.roomKnowledgeModal) S.roomKnowledgeModal.title = value; break;
       case "room-kb-content": if (S.roomKnowledgeModal) S.roomKnowledgeModal.content = value; break;
       case "rename-input": if (S.renameModal) S.renameModal.name = value; break;
@@ -586,6 +597,10 @@ function bindEvents(): void {
     if (target.id === "msg-box" && event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       void Chat.sendPrompt();
+    }
+    if (target.id === "room-msg-input" && event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      if (S.roomDetail?.room?.id) void Rooms.sendRoomMessage(S.roomDetail.room.id);
     }
     if (target.id === "task-prompt" && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();

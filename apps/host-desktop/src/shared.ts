@@ -1,20 +1,12 @@
+import type { AgentCapabilities, AgentInfo } from "@agentdeck/protocol";
+
 export type TunnelState = "online" | "connecting" | "offline" | "stopped" | "starting";
 
-export interface AgentCapabilitiesView {
-  acp?: boolean;
-  webUi?: boolean;
-  remoteControl?: boolean;
-  chat?: boolean;
-  exec?: boolean;
-}
+export type AgentCapabilitiesView = Partial<AgentCapabilities>;
 
-export interface AgentView {
-  id: string;
-  name: string;
+export interface AgentView extends Omit<AgentInfo, "kind" | "status" | "builtin" | "capabilities"> {
   kind: string;
   status: string;
-  version?: string;
-  lastError?: string | null;
   capabilities?: AgentCapabilitiesView;
 }
 

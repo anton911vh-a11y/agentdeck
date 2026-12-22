@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
-  AgentDraft, AttachedFile, AuthState, BootstrapData, ClientEvent, DesktopBridge, HealthInfo, HostLogs, HostSummary,
+  AdminUserSummary, AgentDraft, AttachedFile, AuthState, BootstrapData, ClientEvent, DesktopBridge, HealthInfo, HostLogs, HostSummary,
   LoginInput, PairingInfo, Room, RoomTeam, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult,
 } from "./shared.ts";
 
@@ -13,6 +13,7 @@ const bridge: DesktopBridge = {
   removeProfile: (origin: string) => ipcRenderer.invoke("profiles:remove", origin) as Promise<AuthState>,
 
   listHosts: () => ipcRenderer.invoke("hosts:list") as Promise<HostSummary[]>,
+  listAdminUsers: () => ipcRenderer.invoke("admin:users") as Promise<AdminUserSummary[]>,
   createPairingCode: () => ipcRenderer.invoke("hosts:pairingCode") as Promise<PairingInfo>,
   renameHost: (hostId: string, name: string) => ipcRenderer.invoke("hosts:rename", hostId, name) as Promise<void>,
   deleteHost: (hostId: string) => ipcRenderer.invoke("hosts:delete", hostId) as Promise<void>,

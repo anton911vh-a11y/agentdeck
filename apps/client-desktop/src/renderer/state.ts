@@ -1,5 +1,5 @@
 import type {
-  AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
+  AdminUserSummary, AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
   DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomEvent, RoomInvitationView,
   RoomMessage, RoomTeam, RoomTeamActor, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult,
 } from "../shared.ts";
@@ -102,6 +102,10 @@ export interface CreateRoomModalState {
 export interface RoomInviteModalState {
   roomId: string;
   value: string;
+  query: string;
+  users: AdminUserSummary[];
+  loadingUsers: boolean;
+  usersError: string;
   busy: boolean;
   error: string;
 }

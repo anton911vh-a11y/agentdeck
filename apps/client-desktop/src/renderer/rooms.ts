@@ -622,18 +622,53 @@ export function roomDetailHtml(): string {
   const isOwner = room.ownerId === S.auth?.user?.id;
   const canManage = canManageRoom(room);
   const tabs: Array<[RoomDetailTab, string]> = [
-    ["chat", `Обсуждение (${d.messages.length})`],
-    ["tasks", `Задачи (${d.tasks.length})`],
+    ["chat", `Чат (${d.messages.length})`],
     ["team", `Команда (${room.members?.length ?? 0})`],
     ["knowledge", `Знания (${d.knowledge.length})`],
+    ["tasks", `Выполнения (${d.tasks.length})`],
     ["events", `События (${d.events.length})`],
   ];
   const errBox = d.error ? `<div class="error-box" style="margin-bottom:10px">${esc(d.error)}</div>` : "";
   let body = "";
   if (d.tab === "chat") {
+    const allTasks = d.tasks.map(t => t as Record<string, unknown>);
+    const taskById = new Map<string, Record<string, unknown>>();
+    for (const task of allTasks) {
+      const id = String(task.id ?? "");
+      if (id) taskById.set(id, task);
+    }
+    const renderInlineTask = (task: Record<string, unknown>): string => {
+      const tid = String(task.id ?? "");
+      const status = String(task.status ?? "open");
+      const statusLabel = status === "done" ? "Готово" : status === "in_progress" ? "Выполняется" : status === "error" ? "Ошибка" : status === "cancelled" ? "Отменено" : "В очереди";
+      const statusClass = status === "done" ? "ok" : status === "in_progress" ? "blue" : status === "error" ? "danger" : "";
+      const title = String(task.title ?? tid);
+      const summary = typeof task.summary === "string" && task.summary.trim() ? task.summary.trim() : "";
+      const children = allTasks.filter(c => c.parentId === tid);
+      const actions = canManage && status === "in_progress"
+        ? `<button class="btn tiny danger" type="button" data-action="room-task-cancel" data-room="${esc(room.id)}" data-task="${esc(tid)}">Остановить</button>`
+        : canManage && (status === "error" || status === "cancelled")
+          ? `<button class="btn tiny" type="button" data-action="room-task-retry" data-room="${esc(room.id)}" data-task="${esc(tid)}">Повторить</button>`
+          : "";
+      return `
+        <div class="card" style="padding:8px 10px;margin-top:6px;background:rgba(255,255,255,0.02)">
+          <div class="row between" style="gap:8px;flex-wrap:wrap">
+            <div class="row" style="gap:6px;min-width:0">
+              <span class="pill ${statusClass}">${esc(statusLabel)}</span>
+              <span class="small"><b>${esc(title)}</b></span>
+              ${children.length ? `<span class="muted small">(${children.filter(c => c.status === "done").length}/${children.length} шаг.)</span>` : ""}
+            </div>
+            ${actions}
+          </div>
+          ${summary ? `<div class="muted small" style="margin-top:4px;white-space:pre-wrap">${esc(summary)}</div>` : ""}
+        </div>`;
+    };
+    const shownTaskIds = new Set<string>();
     const msgs = d.messages.length
       ? d.messages.map((msg: RoomMessage) => {
           const badge = msg.kind === "agent" ? '<span class="pill blue">Агент</span>' : msg.kind === "system" ? '<span class="pill">Система</span>' : "";
+          const task = msg.taskId ? taskById.get(msg.taskId) : undefined;
+          if (task && msg.taskId) shownTaskIds.add(msg.taskId);
           const taskBadge = msg.taskId ? ` <span class="pill">${esc(msg.taskId)}</span>` : "";
           return `
             <div class="card" style="padding:10px 12px">
@@ -642,18 +677,37 @@ export function roomDetailHtml(): string {
                 <span class="muted small">${esc(fmtDateTime(new Date(msg.createdAt).toISOString()))}</span>
               </div>
               <div style="white-space:pre-wrap;word-break:break-word">${renderMarkdown(msg.text)}</div>
+              ${task ? renderInlineTask(task) : ""}
             </div>`;
         }).join("")
-      : '<div class="muted small">Пока нет сообщений. Напишите команде или начните с <code>@лидер</code> для автозапуска задачи.</div>';
+      : '<div class="muted small">Напишите команду в поле ниже: используйте <code>@лидер</code> или имя агента (например <code>@codex</code>), чтобы запустить работу прямо из чата.</div>';
+    const activeTasks = allTasks.filter(t => !t.parentId && t.status === "in_progress" && !shownTaskIds.has(String(t.id ?? "")));
+    const activeHtml = activeTasks.length
+      ? `<div style="margin-top:8px"><div class="muted small" style="margin-bottom:4px">Выполняется сейчас</div>${activeTasks.map(renderInlineTask).join("")}</div>`
+      : "";
+    const agentChips = [...new Set(
+      (room.team?.members ?? [])
+        .filter(m => m.kind === "agent" && m.agentId)
+        .map(m => String(m.agentId)),
+    )];
+    const mentionChips = canManage
+      ? [`<button class="btn tiny" type="button" data-action="room-msg-chip" data-mention="@лидер">@лидер</button>`,
+         ...agentChips.map(id => `<button class="btn tiny" type="button" data-action="room-msg-chip" data-mention="@${esc(id)}">@${esc(id)}</button>`)].join("")
+      : "";
     body = `
-      <div class="stack" style="margin-bottom:12px">${msgs}</div>
-      <div class="card" style="padding:12px">
-        <textarea id="room-msg-input" rows="3" placeholder="Сообщение команде… (начните с @лидер, чтобы создать и запустить задачу)" spellcheck="false">${esc(d.messageDraft)}</textarea>
-        <div class="row between" style="margin-top:8px">
-          ${canManage
-            ? `<label class="row" style="gap:6px;cursor:pointer"><input id="room-msg-leader" type="checkbox" ${d.triggerLeader ? "checked" : ""} data-change="room-msg-leader"><span class="small">Запустить лидером</span></label>`
-            : '<span class="muted small">Участник: сообщения видны всей комнате</span>'}
-          <button class="btn small primary" type="button" data-action="room-msg-send" data-room="${esc(room.id)}" ${d.sending ? "disabled" : ""}>${d.sending ? "Отправка…" : "Отправить"}</button>
+      <div style="display:flex;flex-direction:column;height:calc(100vh - 270px);min-height:360px;gap:10px">
+        <div class="stack" style="flex:1;overflow:auto;padding-right:4px">${msgs}${activeHtml}</div>
+        <div class="card" style="padding:10px 12px;flex-shrink:0">
+          ${canManage ? `
+            <div class="row between" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+              <div class="row" style="gap:6px;flex-wrap:wrap">${mentionChips}</div>
+              <button class="btn tiny ${d.triggerLeader ? "primary" : ""}" type="button" data-action="room-msg-toggle-command">${d.triggerLeader ? "Режим: команда агентам" : "Режим: сообщение"}</button>
+            </div>` : ""}
+          <textarea id="room-msg-input" rows="2" placeholder="${d.triggerLeader ? "Опишите команду для агентов… (Enter — отправить, Shift+Enter — перенос)" : "Сообщение или команда (@лидер, @агент)… (Enter — отправить)"}" spellcheck="false">${esc(d.messageDraft)}</textarea>
+          <div class="row between" style="margin-top:8px">
+            <span class="muted small">${canManage ? "Команды выполняются прямо из чата — без создания задач вручную" : "Участник: сообщения видны всей комнате"}</span>
+            <button class="btn small primary" type="button" data-action="room-msg-send" data-room="${esc(room.id)}" ${d.sending ? "disabled" : ""}>${d.sending ? "Отправка…" : d.triggerLeader ? "Выполнить" : "Отправить"}</button>
+          </div>
         </div>
       </div>`;
   } else if (d.tab === "tasks") {
@@ -756,21 +810,92 @@ export function roomDetailHtml(): string {
 
 export function openInviteModal(roomId: string): void {
   if (!roomId) return;
-  S.roomInviteModal = { roomId, value: "", busy: false, error: "" };
+  const isAdmin = S.auth?.user?.role === "admin";
+  const modal: import("./state.ts").RoomInviteModalState = {
+    roomId,
+    value: "",
+    query: "",
+    users: [],
+    loadingUsers: isAdmin,
+    usersError: "",
+    busy: false,
+    error: "",
+  };
+  S.roomInviteModal = modal;
   hooks.renderModal();
+  if (isAdmin) {
+    void api.listAdminUsers()
+      .then(users => {
+        if (S.roomInviteModal !== modal) return;
+        modal.users = users;
+        modal.loadingUsers = false;
+        hooks.renderModal();
+      })
+      .catch(error => {
+        if (S.roomInviteModal !== modal) return;
+        modal.loadingUsers = false;
+        modal.usersError = friendlyError(error);
+        hooks.renderModal();
+      });
+  }
+}
+
+export function setInviteQuery(query: string): void {
+  if (!S.roomInviteModal) return;
+  S.roomInviteModal.query = query;
+  hooks.renderModal();
+  const input = document.getElementById("room-invite-search") as HTMLInputElement | null;
+  if (input) {
+    input.focus();
+    const len = input.value.length;
+    input.setSelectionRange(len, len);
+  }
 }
 
 export function roomInviteModalHtml(): string {
   const m = S.roomInviteModal;
   if (!m) return "";
+  const isAdmin = S.auth?.user?.role === "admin";
+  const room = S.roomDetail?.room?.id === m.roomId ? S.roomDetail.room : S.rooms.find(r => r.id === m.roomId);
+  const memberIds = new Set((room?.members ?? []).map(member => member.userId));
+  const selfId = S.auth?.user?.id;
+  const q = m.query.trim().toLowerCase();
+  const candidates = m.users.filter(u => {
+    if (u.id === selfId || memberIds.has(u.id)) return false;
+    if (!q) return true;
+    return (u.displayName || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q);
+  });
+  const listHtml = isAdmin
+    ? `<div style="margin-bottom:12px">
+        <div class="row between" style="margin-bottom:6px"><span class="small"><b>Пользователи сервера</b></span><span class="muted small">${candidates.length}</span></div>
+        <input id="room-invite-search" data-field="room-invite-search" type="text" value="${esc(m.query)}" placeholder="Поиск по имени или email…" spellcheck="false" autocomplete="off" style="margin-bottom:8px">
+        ${m.loadingUsers
+          ? '<div class="muted small">Загружаем список пользователей…</div>'
+          : m.usersError
+            ? `<div class="error-box" style="margin-bottom:8px">${esc(m.usersError)}</div>`
+            : candidates.length
+              ? `<div class="stack" style="max-height:220px;overflow:auto;gap:6px">
+                  ${candidates.map(u => `
+                    <div class="row between" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;gap:8px">
+                      <div style="min-width:0">
+                        <div class="row" style="gap:6px"><b>${esc(u.displayName || u.email)}</b>${u.role === "admin" ? '<span class="pill blue">Админ</span>' : ""}</div>
+                        <div class="muted small" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)} · ${plural(u.hostCount ?? 0, "компьютер", "компьютера", "компьютеров")}</div>
+                      </div>
+                      <button class="btn tiny primary" type="button" data-action="room-invite-pick" data-user="${esc(u.id)}" data-label="${esc(u.displayName || u.email)}" ${m.busy ? "disabled" : ""}>Пригласить</button>
+                    </div>`).join("")}
+                </div>`
+              : `<div class="muted small">${q ? "Никто не найден по запросу." : "Все зарегистрированные пользователи уже в комнате."}</div>`}
+      </div>`
+    : "";
   return `
     <div class="modal-backdrop">
       <div class="modal" data-modal="true">
         <div class="modal-head">
-          <div><h2>Пригласить участника</h2><p>Введите email или ID пользователя, который зарегистрирован в AgentDeck.</p></div>
+          <div><h2>Пригласить участника</h2><p>${isAdmin ? "Выберите пользователя из списка сервера или введите email вручную." : "Введите email или ID пользователя, который зарегистрирован в AgentDeck."}</p></div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
-        <label class="field"><span>Email или ID пользователя</span><input id="room-invite-user" data-field="room-invite-user" type="text" value="${esc(m.value)}" placeholder="user@example.com" spellcheck="false" autocomplete="off"></label>
+        ${listHtml}
+        <label class="field"><span>${isAdmin ? "Или по email / ID" : "Email или ID пользователя"}</span><input id="room-invite-user" data-field="room-invite-user" type="text" value="${esc(m.value)}" placeholder="user@example.com" spellcheck="false" autocomplete="off"></label>
         ${m.error ? `<div class="error-box">${esc(m.error)}</div>` : ""}
         <div class="modal-actions">
           <button class="btn small" type="button" data-action="close-modal" ${m.busy ? "disabled" : ""}>Отмена</button>
@@ -780,21 +905,17 @@ export function roomInviteModalHtml(): string {
     </div>`;
 }
 
-export async function saveInviteModal(): Promise<void> {
+export async function inviteUserById(userId: string, label?: string): Promise<void> {
   const m = S.roomInviteModal;
-  if (!m || m.busy) return;
-  const input = (document.querySelector("[data-field=room-invite-user]") || document.querySelector("#room-invite-user")) as HTMLInputElement | null;
-  m.value = (input?.value ?? m.value).trim();
-  if (!m.value) { m.error = "Укажите email или ID пользователя"; hooks.renderModal(); return; }
+  if (!m || m.busy || !userId) return;
   m.busy = true;
   m.error = "";
   hooks.renderModal();
   try {
-    await api.inviteRoomMember(m.roomId, m.value);
-    const invited = m.value;
+    await api.inviteRoomMember(m.roomId, userId);
     if (S.roomInviteModal === m) S.roomInviteModal = null;
     hooks.renderModal();
-    showToast(`Приглашение отправлено ${invited}`);
+    showToast(`Приглашение отправлено ${label || userId}`);
     if (S.roomDetail?.room?.id === m.roomId) await openRoom(m.roomId);
   } catch (error) {
     if (S.roomInviteModal === m) {
@@ -803,6 +924,15 @@ export async function saveInviteModal(): Promise<void> {
       hooks.renderModal();
     }
   }
+}
+
+export async function saveInviteModal(): Promise<void> {
+  const m = S.roomInviteModal;
+  if (!m || m.busy) return;
+  const input = (document.querySelector("[data-field=room-invite-user]") || document.querySelector("#room-invite-user")) as HTMLInputElement | null;
+  m.value = (input?.value ?? m.value).trim();
+  if (!m.value) { m.error = "Укажите email или ID пользователя"; hooks.renderModal(); return; }
+  await inviteUserById(m.value, m.value);
 }
 
 export async function removeMember(roomId: string, userId: string, name: string): Promise<void> {
@@ -935,6 +1065,32 @@ export async function retryRoomTask(roomId: string, taskId: string): Promise<voi
   } catch (error) {
     showToast(friendlyError(error), true);
   }
+}
+
+export function insertRoomMention(mention: string): void {
+  const d = S.roomDetail;
+  if (!d || !mention) return;
+  const prefix = `${mention} `;
+  const current = d.messageDraft ?? "";
+  if (!current.startsWith(prefix)) {
+    d.messageDraft = current ? `${prefix}${current}` : prefix;
+  }
+  hooks.render();
+  const input = document.getElementById("room-msg-input") as HTMLTextAreaElement | null;
+  if (input) {
+    input.focus();
+    const len = input.value.length;
+    input.setSelectionRange(len, len);
+  }
+}
+
+export function toggleRoomCommandMode(): void {
+  const d = S.roomDetail;
+  if (!d) return;
+  d.triggerLeader = !d.triggerLeader;
+  hooks.render();
+  const input = document.getElementById("room-msg-input") as HTMLTextAreaElement | null;
+  if (input) input.focus();
 }
 
 export async function sendRoomMessage(roomId: string): Promise<void> {

@@ -23,6 +23,7 @@
     "electron-builder": "26.18.0"
   },
   "dependencies": {
+    "@agentdeck/protocol": "0.0.40",
     "electron-updater": "^6.8.11"
   }
 }

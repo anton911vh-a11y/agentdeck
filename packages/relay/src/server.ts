@@ -887,21 +887,34 @@ export async function createRelayServer(options: RelayOptions) {
           });
           broadcastRoom(roomId, "message.created");
           const mentionsLeader = /^@(?:лидер|leader)\b/i.test(text);
-          const shouldDispatch = (body.triggerLeader === true || mentionsLeader) && rooms.canDispatch(roomId, user.id);
-          if (body.triggerLeader === true && !rooms.canDispatch(roomId, user.id)) {
+          const mentionMatch = /^@([a-zA-Z0-9._-]+)\b/.exec(text);
+          const teamAgents = (room.team?.members ?? []).filter(item => item.kind === "agent" && item.agentId);
+          const mentionedAgent = !mentionsLeader && mentionMatch
+            ? teamAgents.find(item => item.agentId?.toLowerCase() === mentionMatch[1].toLowerCase())
+            : undefined;
+          const explicitAssignee = typeof body.assignee === "string" && body.assignee.trim() ? body.assignee.trim() : undefined;
+          const canDispatch = rooms.canDispatch(roomId, user.id);
+          if (body.triggerLeader === true && !canDispatch) {
             throw new ApiError(403, "forbidden", "Только владелец или администратор комнаты может запускать лидера");
           }
+          const shouldDispatch = (body.triggerLeader === true || mentionsLeader || Boolean(mentionedAgent) || Boolean(explicitAssignee)) && canDispatch;
           if (shouldDispatch) {
-            const taskPrompt = mentionsLeader ? text.replace(/^@(?:лидер|leader)\s*[:,]?\s*/i, "").trim() || text : text;
+            const taskPrompt = mentionsLeader
+              ? text.replace(/^@(?:лидер|leader)\s*[:,]?\s*/i, "").trim() || text
+              : mentionedAgent
+                ? text.replace(/^@[a-zA-Z0-9._-]+\s*[:,]?\s*/, "").trim() || text
+                : text;
             const taskTitle = taskPrompt.split(/\r?\n/)[0].slice(0, 120) || taskPrompt.slice(0, 120);
+            const targetAssignee = explicitAssignee ?? mentionedAgent?.id;
             const created = asObject(await roomCommand("rooms.tasks.create", {
               title: taskTitle,
               prompt: taskPrompt,
+              ...(targetAssignee ? { assignee: targetAssignee } : {}),
               createdBy: `user:${user.id}`,
               createdByName: user.displayName || user.email,
             }));
             broadcastRoom(roomId, "task.updated", { taskId: created.taskId });
-            const input = leaderTaskInput(created, { title: taskTitle, prompt: taskPrompt });
+            const input = leaderTaskInput(created, { title: taskTitle, prompt: taskPrompt, ...(targetAssignee ? { assignee: targetAssignee } : {}) });
             if (input) {
               try {
                 const leaderResult = await leader.start(room, { ...input, requestedBy: user.id });

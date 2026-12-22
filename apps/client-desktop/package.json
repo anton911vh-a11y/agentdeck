@@ -19,6 +19,7 @@
     "dist:linux": "npm run build && electron-builder --config electron-builder.yml --linux"
   },
   "dependencies": {
+    "@agentdeck/protocol": "0.0.40",
     "electron-updater": "^6.8.11",
     "ws": "^8.18.0"
   },
