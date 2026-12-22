@@ -1,3 +1,4 @@
+mod acp;
 mod config;
 mod exec;
 mod protocol;
@@ -17,6 +18,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 use url::Url;
 
+use crate::acp::AcpManager;
 use crate::config::{agentdeck_home, default_workspaces, load_config, save_config, HostConfig};
 use crate::exec::ExecManager;
 use crate::protocol::{
@@ -321,6 +323,7 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let proxy = LocalProxy::new(out_tx.clone());
     let exec = ExecManager::new(out_tx.clone());
+    let acp = AcpManager::new(out_tx.clone());
 
     let hello = HelloFrame {
         kind: "hello",
@@ -393,6 +396,20 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
                             | "ws.open" | "ws.frame" | "ws.close" => {
                                 proxy.handle(frame_type, &frame);
                             }
+                            "acp.open" => {
+                                let channel_id = frame.get("channelId").and_then(Value::as_str).unwrap_or("");
+                                let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("");
+                                acp.open(cfg, agent_id, channel_id).await;
+                            }
+                            "acp.frame" => {
+                                let channel_id = frame.get("channelId").and_then(Value::as_str).unwrap_or("");
+                                let data = frame.get("data").and_then(Value::as_str).unwrap_or("");
+                                acp.send_frame(channel_id, data);
+                            }
+                            "acp.close" => {
+                                let channel_id = frame.get("channelId").and_then(Value::as_str).unwrap_or("");
+                                acp.close(channel_id);
+                            }
                             _ => {}
                         }
                     }
@@ -413,6 +430,7 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
 
     proxy.disconnect();
     exec.stop_all();
+    acp.disconnect();
     run_result
 }
 
