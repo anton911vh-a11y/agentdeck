@@ -1,4 +1,5 @@
 mod acp;
+mod chats;
 mod config;
 mod exec;
 mod protocol;

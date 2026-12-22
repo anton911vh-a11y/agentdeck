@@ -37,7 +37,20 @@ pub fn sha256_hex(input: &str) -> String {
 }
 
 pub fn hash_password(password: &str, salt: &str) -> String {
-    sha256_hex(&format!("{salt}:{password}"))
+    let params = scrypt::Params::new(14, 8, 1, 32).expect("valid scrypt params");
+    let mut out = [0u8; 32];
+    scrypt::scrypt(password.as_bytes(), salt.as_bytes(), &params, &mut out)
+        .expect("scrypt derivation");
+    format!("scrypt${}", hex::encode(out))
+}
+
+pub fn verify_password(password: &str, salt: &str, stored_hash: &str) -> bool {
+    let candidate = if stored_hash.starts_with("scrypt$") {
+        hash_password(password, salt)
+    } else {
+        sha256_hex(&format!("{salt}:{password}"))
+    };
+    constant_time_eq(&candidate, stored_hash)
 }
 
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -116,6 +129,19 @@ pub struct HostRecord {
     pub agents: Vec<Value>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomRecord {
+    pub id: String,
+    pub name: String,
+    pub project_path: String,
+    pub owner_id: String,
+    pub host_id: String,
+    pub members: Vec<Value>,
+    pub invitations: Vec<Value>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoreData {
     #[serde(default)]
@@ -126,6 +152,8 @@ pub struct StoreData {
     pub pairing_codes: Vec<PairingCodeRecord>,
     #[serde(default)]
     pub hosts: Vec<HostRecord>,
+    #[serde(default)]
+    pub rooms: Vec<RoomRecord>,
 }
 
 pub struct Store {
