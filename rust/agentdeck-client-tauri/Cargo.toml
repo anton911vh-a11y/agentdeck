@@ -1,0 +1,20 @@
+[package]
+name = "agentdeck-client-tauri"
+version = "0.0.41"
+edition = "2021"
+description = "Tauri v2 desktop shell for AgentDeck Desktop client (replaces ~120MB Electron bundle)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
