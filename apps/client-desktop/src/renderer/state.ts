@@ -8,7 +8,9 @@ declare global {
   interface Window { agentdeck: DesktopBridge }
 }
 
-export const api: DesktopBridge = window.agentdeck;
+import { tauriBridge } from "./tauriBridge.ts";
+
+export const api: DesktopBridge = window.agentdeck ?? tauriBridge();
 
 export type View = "hosts" | "chat" | "tasks" | "settings" | "rooms";
 export type AcpState = "idle" | "connecting" | "open" | "closed" | "error";

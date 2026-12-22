@@ -1,8 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../../desktop_url.rs"]
+mod desktop_url;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::sync::Arc;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -41,6 +47,8 @@ struct ActionResult {
 }
 
 struct AppState {
+    changes: Mutex<()>,
+    monitor: Mutex<Arc<Mutex<Monitor>>>,
     home: PathBuf,
     prefs: Mutex<DesktopPrefs>,
     busy: Mutex<Option<String>>,
@@ -65,6 +73,24 @@ fn find_daemon_binary() -> Option<PathBuf> {
     None
 }
 
+#[derive(Default)]
+struct Monitor {
+    online: bool,
+    logs: VecDeque<String>,
+}
+
+impl Monitor {
+    fn record(&mut self, line: String) {
+        if line.starts_with("Relay tunnel online (hostId=") {
+            self.online = true;
+        } else if line.starts_with("Tunnel disconnected:") || line.starts_with("Reconnecting in ") {
+            self.online = false;
+        }
+        if self.logs.len() == 200 { self.logs.pop_front(); }
+        self.logs.push_back(line);
+    }
+}
+
 fn ensure_daemon(state: &AppState) {
     let mut guard = state.daemon.lock().unwrap();
     if let Some(child) = guard.as_mut() {
@@ -77,23 +103,38 @@ fn ensure_daemon(state: &AppState) {
         return;
     }
     if let Some(bin) = find_daemon_binary() {
-        if let Ok(child) = Command::new(bin)
+        if let Ok(mut child) = Command::new(bin)
             .arg("run")
+            .env("AGENTDECK_HOME", &state.home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
         {
+            let monitor = Arc::new(Mutex::new(Monitor::default()));
+            *state.monitor.lock().unwrap() = monitor.clone();
+            if let Some(stderr) = child.stderr.take() {
+                std::thread::spawn(move || {
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        monitor.lock().unwrap().record(line);
+                    }
+                });
+            }
             *guard = Some(child);
         }
     }
 }
 
-fn stop_daemon(state: &AppState) {
-    if let Some(mut child) = state.daemon.lock().unwrap().take() {
-        let _ = child.kill();
-        let _ = child.wait();
+fn stop_daemon(state: &AppState) -> Result<bool, String> {
+    let mut guard = state.daemon.lock().unwrap();
+    let Some(child) = guard.as_mut() else { return Ok(false); };
+    let running = child.try_wait().map_err(|e| e.to_string())?.is_none();
+    if running {
+        child.kill().map_err(|e| e.to_string())?;
+        child.wait().map_err(|e| e.to_string())?;
     }
+    *guard = None;
+    Ok(running)
 }
 
 fn agentdeck_home() -> PathBuf {
@@ -158,6 +199,8 @@ fn build_state_json(state: &AppState) -> Value {
         .map(|c| matches!(c.try_wait(), Ok(None)))
         .unwrap_or(false);
 
+    let monitor = state.monitor.lock().unwrap();
+    let monitor = monitor.lock().unwrap();
     json!({
         "paired": paired,
         "appVersion": env!("CARGO_PKG_VERSION"),
@@ -167,10 +210,10 @@ fn build_state_json(state: &AppState) -> Value {
         "daemon": {
             "running": daemon_running,
             "owned": daemon_running,
-            "tunnel": if daemon_running { "online" } else if paired { "offline" } else { "stopped" }
+            "tunnel": if daemon_running && monitor.online { "online" } else if daemon_running { "connecting" } else if paired { "offline" } else { "stopped" }
         },
         "agents": agents,
-        "logs": [],
+        "logs": monitor.logs,
         "prefs": prefs,
         "busy": busy,
         "lastError": last_error,
@@ -186,34 +229,39 @@ fn state_get(state: State<'_, AppState>) -> Value {
     build_state_json(&state)
 }
 
+fn edit_config(state: &AppState, edit: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let restart = stop_daemon(state)?;
+    let result = (|| {
+        let mut cfg = read_config(&state.home).ok_or("Компьютер не привязан")?;
+        edit(&mut cfg);
+        write_config(&state.home, &cfg)
+    })();
+    if restart { ensure_daemon(state); }
+    result
+}
+
 #[tauri::command]
 fn host_rename(app: AppHandle, state: State<'_, AppState>, name: String) -> ActionResult {
     let clean = name.trim();
     if clean.is_empty() {
         return ActionResult { ok: false, message: None, error: Some("Укажите имя компьютера".into()) };
     }
-    let Some(mut cfg) = read_config(&state.home) else {
-        return ActionResult { ok: false, message: None, error: Some("Компьютер не привязан".into()) };
-    };
-    cfg["hostName"] = Value::String(clean.to_string());
-    if let Err(err) = write_config(&state.home, &cfg) {
-        return ActionResult { ok: false, message: None, error: Some(err) };
-    }
+    let _change = state.changes.lock().unwrap();
+    let result = edit_config(&state, |cfg| cfg["hostName"] = Value::String(clean.to_string()));
+    if let Err(err) = result { return ActionResult { ok: false, message: None, error: Some(err) }; }
     emit_state(&app, &state);
     ActionResult { ok: true, message: Some("Имя сохранено".into()), error: None }
 }
 
 #[tauri::command]
 fn workspace_remove(app: AppHandle, state: State<'_, AppState>, path: String) -> ActionResult {
-    let Some(mut cfg) = read_config(&state.home) else {
-        return ActionResult { ok: false, message: None, error: Some("Компьютер не привязан".into()) };
-    };
-    if let Some(arr) = cfg.get_mut("allowedWorkspaces").and_then(Value::as_array_mut) {
-        arr.retain(|v| v.as_str() != Some(path.as_str()));
-    }
-    if let Err(err) = write_config(&state.home, &cfg) {
-        return ActionResult { ok: false, message: None, error: Some(err) };
-    }
+    let _change = state.changes.lock().unwrap();
+    let result = edit_config(&state, |cfg| {
+        if let Some(arr) = cfg.get_mut("allowedWorkspaces").and_then(Value::as_array_mut) {
+            arr.retain(|v| v.as_str() != Some(path.as_str()));
+        }
+    });
+    if let Err(err) = result { return ActionResult { ok: false, message: None, error: Some(err) }; }
     emit_state(&app, &state);
     ActionResult { ok: true, message: Some("Папка удалена".into()), error: None }
 }
@@ -229,10 +277,13 @@ struct PairInput {
 
 #[tauri::command]
 fn host_pair(app: AppHandle, state: State<'_, AppState>, input: PairInput) -> ActionResult {
+    let _change = state.changes.lock().unwrap();
     let Some(bin) = find_daemon_binary() else {
         return ActionResult { ok: false, message: None, error: Some("Не найден бинарник agentdeck-host".into()) };
     };
-    stop_daemon(&state);
+    if let Err(err) = stop_daemon(&state) {
+        return ActionResult { ok: false, message: None, error: Some(err) };
+    }
     let mut cmd = Command::new(bin);
     cmd.args(["pair", input.code.trim(), "--relay", input.relay_url.trim()]);
     if let Some(name) = input.host_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -254,31 +305,36 @@ fn host_pair(app: AppHandle, state: State<'_, AppState>, input: PairInput) -> Ac
 
 #[tauri::command]
 fn host_rescan(app: AppHandle, state: State<'_, AppState>) -> ActionResult {
+    let _change = state.changes.lock().unwrap();
     let Some(bin) = find_daemon_binary() else {
         return ActionResult { ok: false, message: None, error: Some("Не найден бинарник agentdeck-host".into()) };
     };
-    let _ = Command::new(bin).arg("rescan").output();
+    if let Err(err) = stop_daemon(&state) {
+        return ActionResult { ok: false, message: None, error: Some(err) };
+    }
+    let scan = Command::new(bin).arg("rescan").output();
+    ensure_daemon(&state);
+    match scan {
+        Ok(out) if out.status.success() => (),
+        Ok(out) => return ActionResult { ok: false, message: None, error: Some(String::from_utf8_lossy(&out.stderr).into_owned()) },
+        Err(e) => return ActionResult { ok: false, message: None, error: Some(e.to_string()) },
+    }
     emit_state(&app, &state);
     ActionResult { ok: true, message: Some("Сканирование завершено".into()), error: None }
 }
 
 #[tauri::command]
 fn app_open_external(url: String) -> ActionResult {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return ActionResult { ok: false, message: None, error: Some("Unsupported URL scheme".into()) };
-    }
-    #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(&url).spawn();
-    #[cfg(target_os = "linux")]
-    let _ = Command::new("xdg-open").arg(&url).spawn();
-    #[cfg(target_os = "windows")]
-    let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
-    ActionResult { ok: true, message: None, error: None }
+    let result = desktop_url::open(&url);
+    ActionResult { ok: result.is_ok(), message: None, error: result.err() }
 }
 
 #[tauri::command]
 fn host_unpair(app: AppHandle, state: State<'_, AppState>) -> ActionResult {
-    stop_daemon(&state);
+    let _change = state.changes.lock().unwrap();
+    if let Err(err) = stop_daemon(&state) {
+        return ActionResult { ok: false, message: None, error: Some(err) };
+    }
     let _ = fs::remove_file(state.home.join("config.json"));
     emit_state(&app, &state);
     ActionResult { ok: true, message: Some("Компьютер отвязан".into()), error: None }
@@ -305,7 +361,8 @@ fn logs_open_folder(state: State<'_, AppState>) -> ActionResult {
 
 #[tauri::command]
 fn app_quit(app: AppHandle, state: State<'_, AppState>) {
-    stop_daemon(&state);
+    let _change = state.changes.lock().unwrap();
+    let _ = stop_daemon(&state);
     app.exit(0);
 }
 
@@ -318,6 +375,8 @@ fn show_main(app: &AppHandle) {
 
 fn main() {
     let app_state = AppState {
+        changes: Mutex::default(),
+        monitor: Mutex::default(),
         home: agentdeck_home(),
         prefs: Mutex::new(DesktopPrefs::default()),
         busy: Mutex::new(None),
@@ -342,6 +401,18 @@ fn main() {
         .setup(|app| {
             let state = app.state::<AppState>();
             ensure_daemon(&state);
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut previous = Value::Null;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let current = build_state_json(&handle.state::<AppState>());
+                    if current != previous {
+                        let _ = handle.emit("state", &current);
+                        previous = current;
+                    }
+                }
+            });
             let open_item = MenuItem::with_id(app, "open", "Открыть AgentDeck Host", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
@@ -352,7 +423,9 @@ fn main() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main(app),
                     "quit" => {
-                        stop_daemon(&app.state::<AppState>());
+                        let state = app.state::<AppState>();
+                        let _change = state.changes.lock().unwrap();
+                        let _ = stop_daemon(&state);
                         app.exit(0);
                     }
                     _ => {}
@@ -374,4 +447,40 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running AgentDeck Host (Tauri)");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn config_edit_waits_for_the_owned_child() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(&home.path().to_owned(), &json!({"hostName":"old","extra":42})).unwrap();
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let state = AppState {
+            home: home.path().to_owned(), prefs: Mutex::default(), busy: Mutex::default(),
+            changes: Mutex::default(), last_error: Mutex::default(), monitor: Mutex::default(),
+            daemon: Mutex::new(Some(child)),
+        };
+        edit_config(&state, |cfg| {
+            assert!(state.daemon.lock().unwrap().is_none());
+            cfg["hostName"] = json!("new");
+        }).unwrap();
+        stop_daemon(&state).unwrap();
+        assert_eq!(read_config(&state.home).unwrap(), json!({"hostName":"new","extra":42}));
+    }
+
+    #[test]
+    fn tunnel_follows_handshake_and_reconnect() {
+        let mut monitor = Monitor::default();
+        assert!(!monitor.online);
+        monitor.record("Relay tunnel online (hostId=test)".into());
+        assert!(monitor.online);
+        monitor.record("Reconnecting in 1s...".into());
+        assert!(!monitor.online);
+        for i in 0..210 { monitor.record(i.to_string()); }
+        assert_eq!(monitor.logs.len(), 200);
+        assert_eq!(monitor.logs.front().unwrap(), "10");
+    }
 }

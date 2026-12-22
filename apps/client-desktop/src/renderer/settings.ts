@@ -12,8 +12,8 @@ export function renderSettingsView(): string {
           <b style="display:block;font-size:12.5px">${esc(profile.displayName || profile.email)}</b>
           <span class="muted small">${esc(profile.email)} · ${esc(originLabel(profile.origin))}${profile.lastUsedAt ? ` · ${esc(fmtDateTime(profile.lastUsedAt))}` : ""}</span>
         </div>
-        ${profile.authenticated && profile.origin !== auth?.origin ? `<button class="btn tiny" type="button" data-action="switch-profile" data-origin="${esc(profile.origin)}">Переключить</button>` : ""}
-        <button class="btn tiny danger" type="button" data-action="remove-profile" data-origin="${esc(profile.origin)}">Удалить</button>
+        ${profile.authenticated && (profile.id ?? profile.origin) !== (auth?.activeId ?? auth?.origin) ? `<button class="btn tiny" type="button" data-action="switch-profile" data-origin="${esc(profile.id ?? profile.origin)}">Переключить</button>` : ""}
+        <button class="btn tiny danger" type="button" data-action="remove-profile" data-origin="${esc(profile.id ?? profile.origin)}">Удалить</button>
       </div>`).join("")
     : '<div class="muted small">Сохранённых профилей нет.</div>';
   return `

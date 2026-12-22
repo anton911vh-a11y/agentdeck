@@ -65,6 +65,7 @@ export interface User extends Omit<ProtocolUser, "createdAt"> {
 }
 
 export interface ProfileSummary {
+  id?: string;
   origin: string;
   email: string;
   displayName: string;
@@ -74,6 +75,7 @@ export interface ProfileSummary {
 }
 
 export interface AuthState {
+  activeId?: string;
   authenticated: boolean;
   origin: string;
   user: User | null;

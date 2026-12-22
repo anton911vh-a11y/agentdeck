@@ -47,7 +47,7 @@ export function applyAuthState(next: AuthState): void {
   S.auth = next;
   if (next.origin) {
     S.authOrigin = next.origin;
-    const profile = next.profiles.find(item => item.origin === next.origin);
+    const profile = next.profiles.find(item => (item.id ?? item.origin) === (next.activeId ?? next.origin));
     if (profile?.email) S.authEmail = profile.email;
   }
 }
@@ -63,8 +63,8 @@ function profilesHtml(profiles: ProfileSummary[]): string {
             <b>${esc(profile.displayName || profile.email)}</b>
             <small>${esc(profile.email)} · ${esc(originLabel(profile.origin))}</small>
           </div>
-          ${profile.authenticated ? `<button class="btn tiny" type="button" data-action="switch-profile" data-origin="${esc(profile.origin)}">Войти</button>` : `<button class="btn tiny" type="button" data-action="prefill-profile" data-origin="${esc(profile.origin)}">Выбрать</button>`}
-          <button class="icon-btn" type="button" data-action="remove-profile" data-origin="${esc(profile.origin)}" title="Удалить профиль">×</button>
+          ${profile.authenticated ? `<button class="btn tiny" type="button" data-action="switch-profile" data-origin="${esc(profile.id ?? profile.origin)}">Войти</button>` : `<button class="btn tiny" type="button" data-action="prefill-profile" data-origin="${esc(profile.id ?? profile.origin)}">Выбрать</button>`}
+          <button class="icon-btn" type="button" data-action="remove-profile" data-origin="${esc(profile.id ?? profile.origin)}" title="Удалить профиль">×</button>
         </div>`).join("")}
     </div>`;
 }
@@ -203,7 +203,7 @@ export async function switchProfile(origin: string): Promise<void> {
 }
 
 export function prefillProfile(origin: string): void {
-  const profile = S.auth?.profiles.find(item => item.origin === origin);
+  const profile = S.auth?.profiles.find(item => (item.id ?? item.origin) === origin);
   if (!profile) return;
   S.authOrigin = profile.origin;
   S.authEmail = profile.email;

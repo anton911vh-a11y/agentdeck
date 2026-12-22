@@ -21,6 +21,8 @@ cargo build --release
 - Tauri-команды: `state_get`, `host_rename`, `workspace_remove`, `host_unpair`, `settings_update`, `logs_open_folder`, `app_quit`.
 - Общий конфиг `~/.agentdeck/config.json` (атомарная запись с правами `0600`).
 
-## Следующие шаги
-- Подключить запуск встроенного `agentdeck-host` (из `rust/agentdeck-host`) как дочернего процесса/задачи с живым статусом туннеля.
-- Добавить JS-адаптер в `apps/host-desktop/src/renderer/` (`window.__TAURI__.core.invoke` вместо Electron IPC) для бесшовной работы одного UI и в Electron, и в Tauri.
+## Демон и состояние туннеля
+
+При запуске оболочка ищет бинарник `agentdeck-host` рядом со своим исполняемым файлом. Для локальной разработки на macOS и Linux можно собрать демон командой `cargo build --release --manifest-path rust/agentdeck-host/Cargo.toml` из корня проекта.
+
+Статус «online» появляется после подтверждения соединения от Relay. Окно показывает последние 200 строк stderr текущего запуска демона. При переименовании хоста и удалении рабочей папки оболочка останавливает свой демон перед чтением и записью конфигурации.
