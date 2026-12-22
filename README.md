@@ -6,6 +6,12 @@ AgentDeck is a self-hosted remote control for AI coding agents. Start a session 
 
 ## Demo
 
+![Real Codex task through AgentDeck showing the prompt, Codex's reply, and successful completion](docs/media/agentdeck-codex-demo.gif)
+
+This animation summarizes a real Codex CLI task. AgentDeck Relay sent the prompt to a paired Host and streamed the response back. Codex replied **“Hello from Codex!”** and the task exited successfully.
+
+### Local host pairing
+
 ![Local AgentDeck demo showing a healthy Relay, successful pairing, and the host coming online](docs/media/agentdeck-local-demo.gif)
 
 This demo summarizes a verified local run. Follow the [quickstart](#try-it-locally) to reproduce it.
