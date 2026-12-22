@@ -1,0 +1,27 @@
+[package]
+name = "agentdeck-relay"
+version = "0.0.41"
+edition = "2021"
+description = "Rust Relay server for AgentDeck (axum + tokio + WebSocket tunnel)"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws", "json"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tower-http = { version = "0.6", features = ["cors"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

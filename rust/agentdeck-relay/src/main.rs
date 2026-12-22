@@ -1,0 +1,627 @@
+mod store;
+
+use anyhow::Result;
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use clap::Parser;
+use futures_util::{SinkExt, StreamExt};
+use rand::Rng;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+use tower_http::cors::CorsLayer;
+
+use crate::store::{
+    constant_time_eq, hash_password, now_iso, now_ms, random_id, random_token, sha256_hex,
+    HostRecord, PairingCodeRecord, SessionRecord, Store, UserRecord, UserView,
+};
+
+const CONTRACT_VERSION: &str = "1";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Parser)]
+#[command(name = "agentdeck-relay", about = "AgentDeck Relay server (Rust)")]
+struct Cli {
+    #[arg(long, env = "PORT", default_value_t = 8787)]
+    port: u16,
+    #[arg(long, env = "HOST", default_value = "127.0.0.1")]
+    host: String,
+    #[arg(long, env = "DATA_DIR", default_value = "./data")]
+    data_dir: PathBuf,
+    #[arg(long, env = "PUBLIC_URL")]
+    public_url: Option<String>,
+}
+
+struct AppState {
+    store: Mutex<Store>,
+    tunnels: Mutex<HashMap<String, mpsc::UnboundedSender<String>>>,
+    public_url: String,
+}
+
+fn api_error(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(json!({ "error": { "code": code, "message": message } })),
+    )
+        .into_response()
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("authorization")?.to_str().ok()?;
+    let token = raw.strip_prefix("Bearer ")?.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<UserView, Response> {
+    let Some(token) = bearer_token(headers) else {
+        return Err(api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Missing Bearer token"));
+    };
+    let hash = sha256_hex(&token);
+    let now = now_ms();
+    let store = state.store.lock().unwrap();
+    let Some(session) = store
+        .data
+        .sessions
+        .iter()
+        .find(|s| s.expires_at_ms > now && constant_time_eq(&s.access_hash, &hash))
+    else {
+        return Err(api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Invalid or expired token"));
+    };
+    let Some(user) = store.data.users.iter().find(|u| u.id == session.user_id) else {
+        return Err(api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Account not found"));
+    };
+    Ok(UserView::from(user))
+}
+
+fn new_pair_code() -> String {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let mut rng = rand::thread_rng();
+    let chars: String = (0..8)
+        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .collect();
+    format!("{}-{}", &chars[..4], &chars[4..])
+}
+
+async fn healthz() -> impl IntoResponse {
+    Json(json!({
+        "ok": true,
+        "name": "agentdeck-relay",
+        "version": "1.0.0",
+        "appVersion": APP_VERSION,
+        "time": now_iso(),
+    }))
+}
+
+async fn register(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
+    let email = body
+        .get("email")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let display_name = body
+        .get("displayName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&email)
+        .to_string();
+    if !email.contains('@') || password.len() < 8 {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "bad-request",
+            "Valid email and password (min 8 chars) required",
+        );
+    }
+
+    let mut store = state.store.lock().unwrap();
+    if store.data.users.iter().any(|u| u.email == email) {
+        return api_error(StatusCode::CONFLICT, "conflict", "Email already registered");
+    }
+    let role = if store.data.users.is_empty() { "admin" } else { "user" };
+    let salt = random_token();
+    let user = UserRecord {
+        id: random_id("u"),
+        email,
+        display_name,
+        role: role.to_string(),
+        password_hash: hash_password(password, &salt),
+        password_salt: salt,
+        created_at: now_iso(),
+    };
+    let access_token = random_token();
+    let session = SessionRecord {
+        id: random_id("sess"),
+        user_id: user.id.clone(),
+        access_hash: sha256_hex(&access_token),
+        expires_at_ms: now_ms() + 24 * 3600 * 1000,
+    };
+    let view = UserView::from(&user);
+    store.data.users.push(user);
+    store.data.sessions.push(session);
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "user": view,
+            "accessToken": access_token,
+            "refreshToken": random_token(),
+            "expiresIn": 86400,
+        })),
+    )
+        .into_response()
+}
+
+async fn login(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
+    let email = body
+        .get("email")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let password = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let mut store = state.store.lock().unwrap();
+    let Some(user) = store.data.users.iter().find(|u| u.email == email).cloned() else {
+        return api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Invalid credentials");
+    };
+    let candidate = hash_password(password, &user.password_salt);
+    if !constant_time_eq(&candidate, &user.password_hash) {
+        return api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Invalid credentials");
+    }
+    let access_token = random_token();
+    store.data.sessions.push(SessionRecord {
+        id: random_id("sess"),
+        user_id: user.id.clone(),
+        access_hash: sha256_hex(&access_token),
+        expires_at_ms: now_ms() + 24 * 3600 * 1000,
+    });
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    Json(json!({
+        "user": UserView::from(&user),
+        "accessToken": access_token,
+        "refreshToken": random_token(),
+        "expiresIn": 86400,
+    }))
+    .into_response()
+}
+
+async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    match authenticate(&state, &headers) {
+        Ok(user) => Json(json!({ "user": user })).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn admin_users(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    if user.role != "admin" {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Admin access required");
+    }
+    let store = state.store.lock().unwrap();
+    let users: Vec<Value> = store
+        .data
+        .users
+        .iter()
+        .map(|u| {
+            let host_count = store.data.hosts.iter().filter(|h| h.owner_id == u.id).count();
+            json!({
+                "id": u.id,
+                "email": u.email,
+                "displayName": u.display_name,
+                "role": u.role,
+                "createdAt": u.created_at,
+                "hostCount": host_count,
+            })
+        })
+        .collect();
+    Json(json!({ "users": users })).into_response()
+}
+
+async fn create_pairing_code(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let code = new_pair_code();
+    let expires_at_ms = now_ms() + 600_000;
+    let mut store = state.store.lock().unwrap();
+    store
+        .data
+        .pairing_codes
+        .retain(|c| !c.used && c.expires_at_ms > now_ms());
+    store.data.pairing_codes.push(PairingCodeRecord {
+        code_hash: sha256_hex(&code),
+        owner_id: user.id,
+        expires_at_ms,
+        used: false,
+    });
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "code": code,
+            "expiresAt": format!("{}", expires_at_ms / 1000),
+            "hostCommandHint": format!("agentdeck-host pair {code} --relay {}", state.public_url),
+        })),
+    )
+        .into_response()
+}
+
+async fn claim_pairing(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
+    let code = body
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let code_hash = sha256_hex(&code);
+    let now = now_ms();
+    let mut store = state.store.lock().unwrap();
+    let Some(idx) = store
+        .data
+        .pairing_codes
+        .iter()
+        .position(|c| !c.used && c.expires_at_ms > now && constant_time_eq(&c.code_hash, &code_hash))
+    else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid-code", "Invalid or expired pairing code");
+    };
+    let owner_id = store.data.pairing_codes[idx].owner_id.clone();
+    store.data.pairing_codes[idx].used = true;
+    let owner_name = store
+        .data
+        .users
+        .iter()
+        .find(|u| u.id == owner_id)
+        .map(|u| u.display_name.clone())
+        .unwrap_or_default();
+
+    let host_obj = body.get("host").and_then(Value::as_object);
+    let host_id = random_id("h");
+    let host_token = random_token();
+    let host = HostRecord {
+        id: host_id.clone(),
+        owner_id: owner_id.clone(),
+        name: host_obj
+            .and_then(|o| o.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("Host")
+            .to_string(),
+        platform: host_obj
+            .and_then(|o| o.get("platform"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        version: host_obj
+            .and_then(|o| o.get("version"))
+            .and_then(Value::as_str)
+            .unwrap_or(APP_VERSION)
+            .to_string(),
+        token_hash: sha256_hex(&host_token),
+        paired_at: now_iso(),
+        agents: host_obj
+            .and_then(|o| o.get("agents"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+    };
+    store.data.hosts.push(host);
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "hostId": host_id,
+            "hostToken": host_token,
+            "publicUrl": state.public_url,
+            "owner": { "id": owner_id, "displayName": owner_name },
+        })),
+    )
+        .into_response()
+}
+
+async fn list_hosts(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let store = state.store.lock().unwrap();
+    let online = state.tunnels.lock().unwrap();
+    let hosts: Vec<Value> = store
+        .data
+        .hosts
+        .iter()
+        .filter(|h| h.owner_id == user.id)
+        .map(|h| {
+            json!({
+                "id": h.id,
+                "name": h.name,
+                "platform": h.platform,
+                "version": h.version,
+                "online": online.contains_key(&h.id),
+                "pairedAt": h.paired_at,
+                "agents": h.agents,
+            })
+        })
+        .collect();
+    Json(json!({ "hosts": hosts })).into_response()
+}
+
+async fn tunnel_ws(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(token) = bearer_token(&headers) else {
+        return api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Missing host token");
+    };
+    let host_id = headers
+        .get("x-agentdeck-host-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let version = headers
+        .get("x-agentdeck-version")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if version != CONTRACT_VERSION {
+        return api_error(StatusCode::BAD_REQUEST, "bad-version", "Unsupported contract version");
+    }
+    let token_hash = sha256_hex(&token);
+    let valid = {
+        let store = state.store.lock().unwrap();
+        store
+            .data
+            .hosts
+            .iter()
+            .any(|h| h.id == host_id && constant_time_eq(&h.token_hash, &token_hash))
+    };
+    if !valid {
+        return api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Invalid host credentials");
+    }
+    ws.on_upgrade(move |socket| handle_tunnel(state, host_id, socket))
+}
+
+async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket) {
+    let (mut write, mut read) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    state.tunnels.lock().unwrap().insert(host_id.clone(), tx.clone());
+
+    let public_url = state.public_url.clone();
+    let relay_host = public_url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .to_string();
+
+    loop {
+        tokio::select! {
+            outgoing = rx.recv() => {
+                let Some(text) = outgoing else { break; };
+                if write.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+            incoming = read.next() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue; };
+                    match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "hello" => {
+                            let hello_ok = json!({
+                                "type": "hello-ok",
+                                "publicUrl": public_url,
+                                "relayHost": relay_host,
+                                "uiMountBase": format!("/ui/{host_id}/"),
+                                "serverTime": now_iso(),
+                            });
+                            if let Ok(line) = serde_json::to_string(&hello_ok) {
+                                let _ = tx.send(line);
+                            }
+                        }
+                        "ping" => {
+                            let t = frame.get("t").and_then(Value::as_u64).unwrap_or(0);
+                            if let Ok(line) = serde_json::to_string(&json!({ "type": "pong", "t": t })) {
+                                let _ = tx.send(line);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            }
+        }
+    }
+    state.tunnels.lock().unwrap().remove(&host_id);
+}
+
+fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/v1/healthz", get(healthz))
+        .route("/v1/auth/register", post(register))
+        .route("/v1/auth/login", post(login))
+        .route("/v1/me", get(me))
+        .route("/v1/admin/users", get(admin_users))
+        .route("/v1/pairing/codes", post(create_pairing_code))
+        .route("/v1/pairing/claim", post(claim_pairing))
+        .route("/v1/hosts", get(list_hosts))
+        .route("/v1/tunnel", get(tunnel_ws))
+        .layer(CorsLayer::permissive())
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let public_url = cli
+        .public_url
+        .unwrap_or_else(|| format!("http://{}:{}", cli.host, cli.port));
+    let store = Store::open(&cli.data_dir)?;
+    let state = Arc::new(AppState {
+        store: Mutex::new(store),
+        tunnels: Mutex::new(HashMap::new()),
+        public_url: public_url.clone(),
+    });
+    let app = build_router(state);
+    let addr: SocketAddr = format!("{}:{}", cli.host, cli.port).parse()?;
+    eprintln!("AgentDeck Relay (Rust) listening on http://{addr} (public: {public_url})");
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn auth_admin_pairing_and_host_isolation() {
+        let tmp = std::env::temp_dir().join(format!("ad_relay_test_{}", now_ms()));
+        let store = Store::open(&tmp).unwrap();
+        let state = Arc::new(AppState {
+            store: Mutex::new(store),
+            tunnels: Mutex::new(HashMap::new()),
+            public_url: "http://127.0.0.1:8787".to_string(),
+        });
+        let app = build_router(state);
+
+        // Healthz
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/v1/healthz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // First user becomes admin
+        let reg1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"email":"admin@test.local","password":"password123","displayName":"Admin"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg1.status(), StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(reg1.into_body(), 1024 * 1024).await.unwrap();
+        let v1: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v1["user"]["role"], "admin");
+        let admin_tok = v1["accessToken"].as_str().unwrap().to_string();
+
+        // Create pairing code + claim
+        let code_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/pairing/codes")
+                    .header("authorization", format!("Bearer {admin_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(code_resp.status(), StatusCode::CREATED);
+        let cbytes = axum::body::to_bytes(code_resp.into_body(), 1024 * 1024).await.unwrap();
+        let cv: Value = serde_json::from_slice(&cbytes).unwrap();
+        let code = cv["code"].as_str().unwrap();
+
+        let claim = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/pairing/claim")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(r#"{{"code":"{code}","host":{{"name":"Mac","platform":"macos","version":"0.0.41","agents":[]}}}}"#)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(claim.status(), StatusCode::CREATED);
+
+        // Second user is regular user and cannot list admin users or see admin's host
+        let reg2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"email":"user@test.local","password":"password123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg2.status(), StatusCode::CREATED);
+        let b2 = axum::body::to_bytes(reg2.into_body(), 1024 * 1024).await.unwrap();
+        let v2: Value = serde_json::from_slice(&b2).unwrap();
+        assert_eq!(v2["user"]["role"], "user");
+        let user_tok = v2["accessToken"].as_str().unwrap().to_string();
+
+        let denied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/admin/users")
+                    .header("authorization", format!("Bearer {user_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        let hosts_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/hosts")
+                    .header("authorization", format!("Bearer {user_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let hb = axum::body::to_bytes(hosts_resp.into_body(), 1024 * 1024).await.unwrap();
+        let hv: Value = serde_json::from_slice(&hb).unwrap();
+        assert_eq!(hv["hosts"].as_array().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

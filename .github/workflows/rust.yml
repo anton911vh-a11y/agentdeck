@@ -1,0 +1,40 @@
+name: Rust CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: ${{ matrix.crate }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - rust/agentdeck-host
+          - rust/agentdeck-relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.crate }}
+
+      - name: Run tests
+        working-directory: ${{ matrix.crate }}
+        run: cargo test
+
+      - name: Build release
+        working-directory: ${{ matrix.crate }}
+        run: cargo build --release
