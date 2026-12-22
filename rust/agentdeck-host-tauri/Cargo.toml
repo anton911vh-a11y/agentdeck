@@ -1,6 +1,6 @@
 [package]
 name = "agentdeck-host-tauri"
-version = "0.0.41"
+version = "0.0.42"
 edition = "2021"
 description = "Tauri v2 desktop shell for AgentDeck Host (replaces ~120MB Electron bundle)"
 

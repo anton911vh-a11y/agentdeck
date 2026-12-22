@@ -1,6 +1,6 @@
 [package]
 name = "agentdeck-host"
-version = "0.0.41"
+version = "0.0.42"
 edition = "2021"
 description = "Minimal Rust PoC for the AgentDeck Host tunnel daemon"
 
