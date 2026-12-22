@@ -31,3 +31,6 @@ apps/client-desktop/release/
 shared-prototype-*.mjs
 shared-prototype.mjs
 shared/
+
+# Rust build artifacts
+rust/**/target/
