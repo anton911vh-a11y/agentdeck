@@ -1,9 +1,40 @@
 # AgentDeck
 
-**Self-hosted remote control and workspace for AI coding agents.**  
+**Self-hosted remote control and collaborative workspace for AI coding agents.**  
 Start a coding session on your computer, then monitor progress, steer agents, review diffs, approve permissions, or collaborate in shared rooms from your phone, browser, or another desktop — even when your machines sit behind NAT.
 
-[Downloads](https://github.com/anton911vh-a11y/agentdeck/releases) · [Quick Start](#try-it-locally) · [Self-hosting](#self-hosting) · [Architecture](#architecture) · [Contributing](#contributing) · [Announcement](https://github.com/anton911vh-a11y/agentdeck/discussions/4) · [Русский](README.ru.md)
+[Direct Downloads](#download-installers) · [How to Use](#how-to-use-agentdeck) · [Try Locally](#try-it-locally) · [Self-hosting](#self-hosting) · [Architecture](#architecture) · [Contributing](#contributing) · [Announcement](https://github.com/anton911vh-a11y/agentdeck/discussions/4) · [Русский](README.ru.md)
+
+---
+
+## Download Installers
+
+Direct one-click downloads from the latest release ([**v0.0.42**](https://github.com/anton911vh-a11y/agentdeck/releases/latest)):
+
+| Application | What it is for | Direct Download Links |
+| --- | --- | --- |
+| **AgentDeck Host** | Runs in the system tray **on each computer where your AI coding agents are installed** (Codex, Claude Code, OpenCode, Antigravity, DeepSeek Harness). Bundles its own runtime — no separate Node.js install needed. | **macOS (Apple Silicon M1–M4):** [AgentDeck-Host-0.0.42-mac-arm64.dmg](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Host-0.0.42-mac-arm64.dmg)<br>**macOS (Intel):** [AgentDeck-Host-0.0.42-mac-x64.dmg](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Host-0.0.42-mac-x64.dmg)<br>**Windows (64-bit):** [AgentDeck-Host-Setup-0.0.42-x64.exe](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Host-Setup-0.0.42-x64.exe)<br>**Linux (64-bit):** [AppImage](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Host-0.0.42-x86_64.AppImage) · [Debian / Ubuntu `.deb`](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Host-0.0.42-amd64.deb) |
+| **AgentDeck Desktop** | Full desktop control center **for any Mac, Windows, or Linux computer you want to work from** — manage remote hosts, chat with agents, inspect diffs/checkpoints, preview ports, and collaborate in Rooms. | **macOS (Apple Silicon M1–M4):** [AgentDeck-Desktop-0.0.42-mac-arm64.dmg](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Desktop-0.0.42-mac-arm64.dmg)<br>**macOS (Intel):** [AgentDeck-Desktop-0.0.42-mac-x64.dmg](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Desktop-0.0.42-mac-x64.dmg)<br>**Windows (64-bit):** [AgentDeck-Desktop-Setup-0.0.42-x64.exe](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Desktop-Setup-0.0.42-x64.exe)<br>**Linux (64-bit):** [AppImage](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Desktop-0.0.42-x86_64.AppImage) · [Debian / Ubuntu `.deb`](https://github.com/anton911vh-a11y/agentdeck/releases/download/v0.0.42/AgentDeck-Desktop-0.0.42-amd64.deb) |
+| **AgentDeck for Android** | Native mobile app to monitor sessions, send prompts, attach screenshots, approve permissions, and run Room commands from anywhere. | **Android 8.0+ APK:** [agentdeck.apk (Latest)](https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/agentdeck.apk) |
+
+> Browse all versions, checksums, `.zip` archives, and release notes on the [**GitHub Releases**](https://github.com/anton911vh-a11y/agentdeck/releases) page.
+
+### About the Installers & First-Launch Tips
+
+- **Which app do I install where?**
+  - Install **AgentDeck Host** on the machine that actually has your code repositories and AI coding tools (`codex`, `claude`, `opencode`, `antigravity`, `dsh`).
+  - Install **AgentDeck Desktop** on your laptop or second computer, and **AgentDeck for Android** on your phone. *(You can also install both Host and Desktop on the same machine if you want a unified UI for all your local and remote agents!)*
+- **macOS (`.dmg`):** Open the `.dmg` and drag the app into **Applications**. Because builds are open-source and ad-hoc signed without Apple notarization, macOS Gatekeeper may show a warning on the very first launch — open it via **Right-click → Open**, or run once in Terminal:
+  ```bash
+  xattr -dr com.apple.quarantine "/Applications/AgentDeck Host.app"
+  xattr -dr com.apple.quarantine "/Applications/AgentDeck Desktop.app"
+  ```
+- **Windows (`Setup-x64.exe`):** Standard per-user NSIS installer — **no Administrator privileges required**. Creates Start Menu and Desktop shortcuts (and registers background tray autostart for AgentDeck Host). If Windows SmartScreen warns about an unrecognized publisher on first run, click **More info → Run anyway**.
+- **Linux (`.AppImage` & `.deb`):**
+  - **Portable AppImage:** Run `chmod +x AgentDeck-*.AppImage` and launch it directly on any modern x86_64 Linux distro.
+  - **Ubuntu / Debian `.deb`:** Install with `sudo apt install ./AgentDeck-Host-0.0.42-amd64.deb` (or `AgentDeck-Desktop-0.0.42-amd64.deb`).
+- **Android (`agentdeck.apk`):** Download `agentdeck.apk` on your phone and allow *Install unknown apps* when prompted. Future updates can be checked and installed directly from inside the app (**Settings → Check for updates**).
+- **Safe in-place updates:** Both **AgentDeck Host** and **AgentDeck Desktop** use independent auto-update channels (`host` and `desktop`). Installing a new version over an existing one preserves all your paired computers, `~/.agentdeck` settings, workspace allowlists, and saved server profiles.
 
 ---
 
@@ -18,6 +49,62 @@ A real **Codex** session running on a paired Host machine, streaming live replie
 ![Local AgentDeck demo showing a healthy Relay, successful pairing, and the host coming online](docs/media/agentdeck-local-demo.gif)
 
 Verified local run showing a healthy Relay, one-time pairing code claim, and the Host coming online. Follow [Try it locally](#try-it-locally) to reproduce it in two minutes.
+
+---
+
+## How to Use AgentDeck
+
+AgentDeck works in three simple layers: your **Relay Server** (the private bridge), **AgentDeck Host** (running on your dev computers), and **AgentDeck Desktop / Android / Web** (the apps you control everything from).
+
+### 1. Using AgentDeck Host (on the computer with your coding agents)
+
+1. **Prepare your coding agents:** Make sure at least one supported tool (**Codex**, **Claude Code**, **OpenCode**, **Antigravity**, **DeepSeek Harness**, or **MultiTool**) is installed and signed in on that computer.
+2. **Get a pairing code:** In AgentDeck Desktop, Android, or the Web UI, sign in to your Relay and click **Computers → + Add Computer**. You will get a one-time pairing code (valid for 10 minutes) and a clickable `agentdeck://pair?...` link.
+3. **Pair the Host:** Open **AgentDeck Host**.
+   - Either click the `agentdeck://pair?...` link (it fills everything automatically), **or** paste your **Relay URL** (e.g. `https://relay.example.com:8444`), the **Pairing Code**, and a friendly **Computer Name** (e.g. `MacBook Pro` or `Home Linux Box`), then click **Connect Computer**.
+4. **Choose Allowed Folders (Workspaces):** In the **Overview** or **Settings** tab of AgentDeck Host, add the project directories that remote agents are allowed to access. Agents are strictly sandboxed to those folders and cannot browse outside them.
+5. **Let it run in the system tray:** You can close the AgentDeck Host window at any time — it stays running quietly in your **system tray / menu bar**:
+   - **Green icon:** Connected to Relay and ready.
+   - **Yellow icon:** Connecting / reconnecting.
+   - **Gray icon:** Offline or unpaired.
+   - Right-click the tray icon anytime to see agent statuses, **Rescan Agents** after installing a new tool, view logs, or toggle **Launch at Login**.
+
+### 2. Using AgentDeck Desktop (on Mac, Windows, or Linux)
+
+1. **Sign in to your Relay:**
+   - Launch **AgentDeck Desktop**, enter your **Relay Server URL**, optionally click **Check Server** to verify health, and sign in (or switch to **Register** if creating the first account on a new Relay — the first user automatically becomes the server administrator).
+   - You can connect to multiple Relay servers and switch between saved profiles anytime in **Settings** (tokens are encrypted via your OS keychain / credential store).
+2. **Manage Computers (`Computers` tab):**
+   - See every paired machine, its OS, online status, and discovered agents.
+   - Click **Folders** to edit allowed project directories remotely, **Ports** to see running local dev servers (`localhost:3000`, `:5173`, etc.) and open a secure preview, **Logs** to inspect redacted host logs, **Rescan** to detect newly installed agents, or **+ Custom Agent** to register any custom CLI/ACP command.
+3. **Work with AI Agents (`Chats` tab):**
+   - Select your **Computer** and **Agent** at the top of the left sidebar, search threads, or click the **New Chat (`✎`)** icon to start a fresh conversation in a project folder.
+   - Type in the bottom floating composer (`Enter` to send, `Shift+Enter` for a new line), attach files or images with the paperclip button, and switch models right from the pill selector.
+   - Expand **Agent Steps** to inspect reasoning and shell/tool executions, or hover any assistant reply to **Quote into context** or **Fork** the thread from that point.
+   - Toggle permission mode in the bottom-right corner between **With confirmation** (remote Allow / Allow All / Deny cards appear whenever the agent wants to run an action) and **Full access** (auto-approve).
+   - Use the topbar developer tools inside any project chat:
+     - **⑂ Git:** Create hidden **Checkpoints** (snapshots your working tree without touching `git status` or `.git/index`), view **Turn Diff**, safely **Rollback**, spin up isolated **Git Worktrees**, or run 1-click **Commit**, **Push**, **Create PR**, and **👁 Watch PR** (background CI/conflict auto-repair).
+     - **⇄ Handoff:** Package the conversation within a token budget (stripping heavy thinking traces) and hand it off to a different agent on the same machine (for example, plan in Claude Code → execute in Codex).
+     - **Guest 24h:** Generate a temporary 24-hour read-only link (`/guest/...`) for a client or teammate. If a guest sends a message, it waits in your moderation queue until you click **Approve** or **Dismiss**, and you can click **Stop sharing** to revoke access immediately.
+4. **Collaborate in Shared Projects (`Rooms` tab) & Run CLI Jobs (`Tasks` tab):**
+   - **Rooms:** Create a room linked to a project folder, invite teammates (server admins see a searchable list of registered users; you can also invite by email/ID), configure your multi-agent team in **Configure Team**, and run work straight from the room chat by mentioning `@leader` or `@<agentId>` (e.g. `@codex fix failing tests`).
+   - **Tasks:** Pick any CLI agent and folder to launch a standalone background task with live streaming `stdout`/`stderr` output and local run history.
+
+### 3. Using AgentDeck for Android
+
+1. **Install & Connect to a Relay:**
+   - Install [`agentdeck.apk`](https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/agentdeck.apk) and open the app.
+   - **Option A — Existing Relay:** Enter your Relay URL (`https://...`) and sign in or register. Self-signed TLS certificates are supported via built-in SHA-256 certificate pinning.
+   - **Option B — Deploy a Relay to a clean VPS from your phone:** Use the built-in **SSH VPS Installer** on the welcome/settings screen — enter your VPS IP and SSH credentials, and the app automatically installs and starts `agentdeck-relay` with TLS on a dedicated port without disturbing existing websites on ports `80` or `443`.
+2. **Pair Your Computers:**
+   - Open **Computers → + Add Computer** to generate a one-time pairing code, copy one-line install commands for Linux/Windows/macOS, or pair an **AgentDeck Host** desktop app.
+3. **Chat, Attach Photos & Approve Permissions on the Go:**
+   - Open any paired computer and tap an agent to read live streaming replies, inspect collapsible **Agent Steps**, switch models, or send screenshots and files from your phone.
+   - When an agent asks for permission to run a command or edit files, you receive a notification — tap it to jump straight into the chat and **Allow** or **Deny**. Permission requests stay alive for up to 24 hours, so your agent never crashes if your phone was in your pocket.
+   - If a chat is already open on your desktop in exclusive mode, you can read it live or tap **Take over** / **Continue in a fork** right from Android.
+4. **Team Rooms & One-Tap Updates:**
+   - Open **Rooms** to chat with your team and trigger agents via `@leader` or `@<agentId>` mentions.
+   - Open **Settings** anytime to switch servers, manage users (if you are the Relay admin), or update the Android app to the latest release.
 
 ---
 
@@ -85,16 +172,44 @@ npm ci
 npm run dev:relay
 ```
 
-1. Open [http://127.0.0.1:8787/](http://127.0.0.1:8787/) in your browser and register the first account (it becomes the Relay administrator).
-2. Click **Add computer** to generate a one-time pairing code.
-3. Open a second terminal in the repository root and pair your host (replace `YOUR_PAIRING_CODE`):
+In a second terminal at the repository root, run the following in Bash. It creates the first account (the Relay administrator) and prints a one-time host pairing code. Use a new password of at least 12 characters.
+
+```bash
+read -r -s -p 'Local AgentDeck password: ' AGENTDECK_PASSWORD
+printf '\n'
+AGENTDECK_PASSWORD="$AGENTDECK_PASSWORD" node --input-type=module <<'JS'
+const base = "http://127.0.0.1:8787";
+async function post(path, body, token) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(base + path, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error?.message ?? `HTTP ${response.status}`);
+  return result;
+}
+const { accessToken } = await post("/v1/auth/register", {
+  email: "local@example.test",
+  displayName: "Local admin",
+  password: process.env.AGENTDECK_PASSWORD,
+});
+const { code } = await post("/v1/pairing/codes", {}, accessToken);
+console.log("Pairing code:", code);
+JS
+unset AGENTDECK_PASSWORD
+```
+
+Replace `YOUR_PAIRING_CODE` with the printed code, then pair and start the host:
 
 ```bash
 npm exec agentdeck-host -- pair YOUR_PAIRING_CODE --relay http://127.0.0.1:8787
 npm exec agentdeck-host -- run
 ```
 
-4. Return to the web client and select your paired computer. Make sure at least one supported coding agent is installed and signed in on the host.
+Open [the local web client](http://127.0.0.1:8787/) and sign in as `local@example.test` with the password you entered. Select the paired computer. To start a chat, install and sign in to a supported coding agent on the host.
 
 > To build or run the native Rust/Tauri components, see [`rust/`](rust) and install a stable Rust toolchain (`rustc` / `cargo`).
 
