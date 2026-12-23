@@ -76,6 +76,18 @@ Android / Web / Desktop Clients  ⇄  Relay Server (TLS, self-hosted)  ⇄  Host
 
 ---
 
+## Downloads
+
+Download the latest build for your device from [Releases](https://github.com/anton911vh-a11y/agentdeck/releases) — asset names below use `<version>` for the release version.
+
+| You want to… | Download from Releases | Platforms | Guide |
+| --- | --- | --- | --- |
+| Control agents from your phone | `agentdeck.apk` | Android 8.0+ | [Android guide](docs/ANDROID_BUILD.md) |
+| Control agents from another computer (client only, runs no agents) | `AgentDeck-Desktop-<version>-mac-arm64.dmg` / `AgentDeck-Desktop-<version>-mac-x64.dmg`, `AgentDeck-Desktop-Setup-<version>-x64.exe`, `AgentDeck-Desktop-<version>-x86_64.AppImage` / `AgentDeck-Desktop-<version>-amd64.deb` | macOS (Apple Silicon/Intel), Windows x64, Linux x86_64 | [Desktop client guide](docs/CLIENT_DESKTOP.md) |
+| Run coding agents on this computer (host, pairs with your Relay) | `AgentDeck-Host-<version>-mac-arm64.dmg` / `AgentDeck-Host-<version>-mac-x64.dmg`, `AgentDeck-Host-Setup-<version>-x64.exe`, `AgentDeck-Host-<version>-x86_64.AppImage` / `AgentDeck-Host-<version>-amd64.deb` | macOS (Apple Silicon/Intel), Windows x64, Linux x86_64 | [Host setup guide](docs/HOST_DESKTOP.md) |
+
+Install **AgentDeck Desktop** on the computer you control from, and **AgentDeck Host** on each computer that runs coding agents; a machine can have both.
+
 ## Try it locally
 
 Install **Node.js 22+**, then run from the repository root:
