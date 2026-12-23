@@ -924,4 +924,129 @@ export class RelayClient {
     if (!enterPath.startsWith("/")) throw new RelayError(500, "Relay не вернул путь Web UI");
     return new URL(enterPath, this.origin).toString();
   }
+
+  async listHostPorts(hostId: string): Promise<import("./shared.ts").HostPortsResult> {
+    const data = await this.request("GET", `/v1/hosts/${encodeURIComponent(hostId)}/ports`);
+    return {
+      ports: Array.isArray(data.ports) ? data.ports as import("./shared.ts").ListeningPort[] : [],
+      allowedPorts: Array.isArray(data.allowedPorts) ? data.allowedPorts as number[] : [],
+    };
+  }
+
+  async openHostPort(hostId: string, port: number): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/ports/${encodeURIComponent(String(port))}/open`, {});
+  }
+
+  async closeHostPort(hostId: string, port: number): Promise<Record<string, unknown>> {
+    return this.request("DELETE", `/v1/hosts/${encodeURIComponent(hostId)}/ports/${encodeURIComponent(String(port))}`);
+  }
+
+  async listWorktrees(hostId: string, cwd: string): Promise<{ worktrees: import("./shared.ts").WorktreeInfo[] }> {
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/worktrees/list`, { cwd });
+    return {
+      worktrees: Array.isArray(data.worktrees) ? data.worktrees as import("./shared.ts").WorktreeInfo[] : [],
+    };
+  }
+
+  async createWorktree(hostId: string, input: { cwd: string; name: string; baseBranch?: string }): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/worktrees`, input);
+  }
+
+  async listCheckpoints(hostId: string, cwd: string, sessionId: string): Promise<{ checkpoints: import("./shared.ts").CheckpointInfo[] }> {
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/checkpoints/list`, { cwd, sessionId });
+    return {
+      checkpoints: Array.isArray(data.checkpoints) ? data.checkpoints as import("./shared.ts").CheckpointInfo[] : [],
+    };
+  }
+
+  async createCheckpoint(hostId: string, input: { cwd: string; sessionId: string; label?: string }): Promise<import("./shared.ts").CheckpointInfo> {
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/checkpoints`, input);
+    return data as unknown as import("./shared.ts").CheckpointInfo;
+  }
+
+  async diffCheckpoint(hostId: string, input: { cwd: string; fromOid: string; toOid?: string }): Promise<import("./shared.ts").CheckpointDiffResult> {
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/checkpoints/diff`, input);
+    return data as unknown as import("./shared.ts").CheckpointDiffResult;
+  }
+
+  async rollbackCheckpoint(hostId: string, input: { cwd: string; sessionId: string; targetOid: string }): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/checkpoints/rollback`, input);
+  }
+
+  async gitCommit(hostId: string, input: { cwd: string; message: string; addAll?: boolean }): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/commit`, input);
+  }
+
+  async gitPush(hostId: string, input: { cwd: string; remote?: string; branch?: string; setUpstream?: boolean }): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/push`, input);
+  }
+
+  async createPullRequest(hostId: string, input: { cwd: string; title: string; body?: string; base?: string; draft?: boolean }): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/pr`, input);
+  }
+
+  async getPrStatus(hostId: string, input: { cwd: string; pr?: string }): Promise<import("./shared.ts").PrEvaluationInfo> {
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/pr/status`, input);
+    return data as unknown as import("./shared.ts").PrEvaluationInfo;
+  }
+
+  async listPrWatches(hostId: string): Promise<{ watches: import("./shared.ts").PrWatchInfo[] }> {
+    const data = await this.request("GET", `/v1/hosts/${encodeURIComponent(hostId)}/git/pr/watches`);
+    return {
+      watches: Array.isArray(data.watches) ? data.watches as import("./shared.ts").PrWatchInfo[] : [],
+    };
+  }
+
+  async startPrWatch(hostId: string, input: { cwd: string; agentId: string; pr?: string; intervalSecs?: number }): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/git/pr/watches`, input);
+  }
+
+  async stopPrWatch(hostId: string, watchId: string): Promise<Record<string, unknown>> {
+    return this.request("DELETE", `/v1/hosts/${encodeURIComponent(hostId)}/git/pr/watches/${encodeURIComponent(watchId)}`);
+  }
+
+  async handoffChat(hostId: string, input: {
+    fromAgent: string;
+    toAgent: string;
+    messages: Array<Record<string, unknown>>;
+    tokenCap?: number;
+    note?: string;
+    cwd?: string;
+    run?: boolean;
+  }): Promise<import("./shared.ts").HandoffPacket> {
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/chats/handoff`, input);
+    return data as unknown as import("./shared.ts").HandoffPacket;
+  }
+
+  async listGuestLinks(): Promise<{ links: import("./shared.ts").GuestLinkInfo[] }> {
+    const data = await this.request("GET", "/v1/guest-links");
+    return {
+      links: Array.isArray(data.links) ? data.links as import("./shared.ts").GuestLinkInfo[] : [],
+    };
+  }
+
+  async createGuestLink(input: { roomId?: string; threadId?: string; label?: string; ttlHours?: number }): Promise<import("./shared.ts").GuestLinkInfo> {
+    const data = await this.request("POST", "/v1/guest-links", input);
+    return data as unknown as import("./shared.ts").GuestLinkInfo;
+  }
+
+  async revokeGuestLink(linkId: string): Promise<Record<string, unknown>> {
+    return this.request("DELETE", `/v1/guest-links/${encodeURIComponent(linkId)}`);
+  }
+
+  async listGuestRequests(linkId: string): Promise<{ linkId: string; requests: import("./shared.ts").GuestPendingRequest[] }> {
+    const data = await this.request("GET", `/v1/guest-links/${encodeURIComponent(linkId)}/requests`);
+    return {
+      linkId: typeof data.linkId === "string" ? data.linkId : linkId,
+      requests: Array.isArray(data.requests) ? data.requests as import("./shared.ts").GuestPendingRequest[] : [],
+    };
+  }
+
+  async approveGuestRequest(linkId: string, reqId: string): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/guest-links/${encodeURIComponent(linkId)}/requests/${encodeURIComponent(reqId)}/approve`, {});
+  }
+
+  async dismissGuestRequest(linkId: string, reqId: string): Promise<Record<string, unknown>> {
+    return this.request("POST", `/v1/guest-links/${encodeURIComponent(linkId)}/requests/${encodeURIComponent(reqId)}/dismiss`, {});
+  }
 }

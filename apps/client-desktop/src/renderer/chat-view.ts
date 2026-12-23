@@ -1,6 +1,6 @@
 import { agentKindLabel } from "../utils.ts";
 import { attachmentPreview } from "./chat.ts";
-import { chatAgentsOf, currentHost, esc, fmtDateTime, fmtTime, renderMarkdown, S, type ConfigOption } from "./state.ts";
+import { chatAgentsOf, currentHost, esc, fmtDateTime, fmtTime, renderMarkdown, S } from "./state.ts";
 import { renderChatTokenEstimate } from "./tokens.ts";
 
 function chatTokenEstimateHtml(): string {
@@ -13,7 +13,39 @@ export function updateChatTokenEstimate(): void {
   if (el) el.innerHTML = chatTokenEstimateHtml();
 }
 
-function quotaBadgeHtml(): string {
+export function projectBaseName(pathOrName?: string | null): string {
+  if (!pathOrName) return "";
+  const clean = pathOrName.replace(/[\\/]+$/, "");
+  const parts = clean.split(/[\\/]/);
+  return parts[parts.length - 1] || clean;
+}
+
+export function projectMonogram(name?: string | null): string {
+  const base = projectBaseName(name).trim();
+  if (!base) return "AD";
+  const tokens = base.split(/[-_.\s]+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    return ((tokens[0][0] || "") + (tokens[1][0] || "")).toUpperCase();
+  }
+  return base.slice(0, 2).toUpperCase();
+}
+
+function fmtRelativeShort(iso?: string | null): string {
+  if (!iso) return "";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "сейчас";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}м`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}ч`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `${days}д`;
+  return fmtDateTime(iso);
+}
+
+export function quotaBadgeHtml(): string {
   const quota = S.quota;
   if (!quota) return "";
   const windows = quota.windows || [];
@@ -33,7 +65,7 @@ function modelSelectHtml(): string {
     if (group.options) choices.push(...group.options);
     else choices.push(group);
   }
-  return `<select id="model-select" data-change="model-select" data-config-id="${esc(option.id)}" style="width:auto;max-width:230px;padding:6px 9px;font-size:12px">
+  return `<select id="model-select" class="composer-select" data-change="model-select" data-config-id="${esc(option.id)}" title="Модель агента">
     ${choices.map(choice => `<option value="${esc(choice.value ?? "")}" ${choice.value === option.currentValue ? "selected" : ""}>${esc(choice.name || choice.value || "")}</option>`).join("")}
   </select>`;
 }
@@ -51,8 +83,8 @@ function messageHtml(index: number): string {
   )).join("");
   const actions = item.role === "assistant" && item.text
     ? `<div class="msg-actions">
-        <button class="btn tiny" type="button" data-action="quote-msg" data-idx="${index}">В контекст</button>
-        <button class="btn tiny" type="button" data-action="branch-msg" data-idx="${index}">Форк</button>
+        <button class="btn tiny ghost" type="button" data-action="quote-msg" data-idx="${index}">В контекст</button>
+        <button class="btn tiny ghost" type="button" data-action="branch-msg" data-idx="${index}">Форк отсюда</button>
       </div>`
     : "";
   const body = `<div>${renderMarkdown(item.text || "")}</div>${actions}`;
@@ -99,8 +131,8 @@ function turnLabel(items: import("./state.ts").ChatItem[]): string {
 function turnHeaderHtml(groupIdx: number, label: string, open: boolean): string {
   return `
     <div class="turn-head" data-action="toggle-turn" data-group="${groupIdx}" role="button" tabindex="0" aria-expanded="${open}">
-      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(${open ? 180 : 0}deg);transition:transform .15s"><path d="M6 9l6 6 6-6"/></svg>
       <span class="turn-label">${esc(label)}</span>
+      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(${open ? 90 : 0}deg);transition:transform .15s"><path d="M9 6l6 6-6 6"/></svg>
     </div>`;
 }
 
@@ -155,58 +187,165 @@ function approvalsHtml(): string {
   }).join("");
 }
 
-function chatListHtml(): string {
-  if (S.chatsLoading && !S.chats.length) return '<div class="muted small" style="padding:10px">Загружаем чаты…</div>';
-  if (!S.chats.length) {
-    return `<div class="empty" style="padding:18px 12px"><b>Чатов пока нет</b>${S.acpState === "open" ? "Создайте новый чат или продолжите существующий." : "Подключение к агенту…"}</div>`;
+function chatListHtml(hostName: string): string {
+  if (S.chatsLoading && !S.chats.length) {
+    return '<div class="muted small" style="padding:14px 10px;text-align:center">Загружаем чаты…</div>';
   }
-  return S.chats.map(chat => `
-    <div class="chat-item ${S.room?.sessionId === chat.id ? "active" : ""}" data-action="open-chat" data-id="${esc(chat.id)}">
-      <div class="row between" style="gap:6px;flex-wrap:nowrap">
-        <b style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(chat.title || "Без названия")}</b>
-        <button class="icon-btn" type="button" data-action="rename-chat-open" data-id="${esc(chat.id)}" data-title="${esc(chat.title || "")}" title="Переименовать чат" style="font-size:12px;padding:0 4px">✎</button>
-      </div>
-      <div class="row between" style="gap:6px;flex-wrap:nowrap">
-        <small style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(chat.project || chat.cwd || "")}</small>
-        ${chat.cwd ? `<button class="icon-btn" type="button" data-action="rename-project-open" data-path="${esc(chat.cwd)}" data-title="${esc(chat.project || "")}" title="Переименовать проект" style="font-size:11px;padding:0 4px">✎</button>` : ""}
-      </div>
-      <div class="meta">
-        ${chat.model ? `<span class="pill blue">${esc(chat.model)}</span>` : ""}
-        <span class="pill">${esc(agentKindLabel(chat.source || ""))}</span>
-        ${chat.updatedAt ? `<span class="muted small">${esc(fmtDateTime(chat.updatedAt))}</span>` : ""}
-      </div>
-    </div>`).join("");
+  if (!S.chats.length) {
+    return `<div class="empty" style="padding:20px 12px;margin:6px 2px">
+      <b>Диалогов пока нет</b>
+      ${S.acpState === "open" ? "Нажмите «+», чтобы начать новый диалог в папке проекта." : "Подключение к агенту…"}
+    </div>`;
+  }
+  const q = S.chatSearch.trim().toLowerCase();
+  const list = q
+    ? S.chats.filter(chat =>
+        (chat.title || "").toLowerCase().includes(q)
+        || (chat.project || "").toLowerCase().includes(q)
+        || (chat.cwd || "").toLowerCase().includes(q)
+        || (chat.model || "").toLowerCase().includes(q))
+    : S.chats;
+  if (!list.length) {
+    return '<div class="muted small" style="padding:14px 10px;text-align:center">Ничего не найдено по запросу.</div>';
+  }
+  return list.map(chat => {
+    const projLabel = chat.project || projectBaseName(chat.cwd) || "workspace";
+    const monogram = projectMonogram(projLabel);
+    const active = S.room?.sessionId === chat.id;
+    const badgeModel = chat.model || agentKindLabel(chat.source || "");
+    return `
+      <div class="chat-item ${active ? "active" : ""}" data-action="open-chat" data-id="${esc(chat.id)}">
+        <div class="chat-item-top">
+          <span class="proj-badge">${esc(monogram)}</span>
+          <span class="chat-item-proj" title="${esc(chat.cwd || projLabel)}">${esc(projLabel)}</span>
+          ${chat.updatedAt ? `<span class="chat-item-time" title="${esc(fmtDateTime(chat.updatedAt))}">${esc(fmtRelativeShort(chat.updatedAt))}</span>` : ""}
+        </div>
+        <div class="chat-item-title-row">
+          <span class="chat-item-title">${esc(chat.title || "Без названия")}</span>
+          <span class="chat-item-actions">
+            <button class="icon-btn sm" type="button" data-action="rename-chat-open" data-id="${esc(chat.id)}" data-title="${esc(chat.title || "")}" title="Переименовать чат">✎</button>
+            ${chat.cwd ? `<button class="icon-btn sm" type="button" data-action="rename-project-open" data-path="${esc(chat.cwd)}" data-title="${esc(chat.project || "")}" title="Переименовать проект">⌂</button>` : ""}
+          </span>
+        </div>
+        <div class="chat-item-foot">
+          <span class="chat-item-host" title="${esc(hostName)}">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+            ${esc(hostName)}
+          </span>
+          ${badgeModel ? `<span class="chat-item-model" title="${esc(badgeModel)}">${esc(badgeModel)}</span>` : ""}
+        </div>
+      </div>`;
+  }).join("");
 }
 
-function roomHtml(hostId: string): string {
+function composerHtml(room: import("./state.ts").RoomState): string {
+  if (room.readOnly) return "";
+  const hasChips = S.notes.length > 0 || S.attachments.length > 0;
+  const chipsHtml = hasChips ? `
+    <div class="composer-chips">
+      ${S.notes.map((note, index) => `
+        <span class="note-chip">
+          <span>${esc(note.replace(/\s+/g, " ").slice(0, 140))}</span>
+          <button class="icon-btn sm" type="button" data-action="remove-note" data-idx="${index}" title="Убрать цитату">×</button>
+        </span>`).join("")}
+      ${S.attachments.map((file, index) => file.isImage
+        ? `<span class="row nowrap" style="gap:3px">${attachmentPreview(file)}<button class="icon-btn sm" type="button" data-action="remove-att" data-idx="${index}">×</button></span>`
+        : `<span class="attach-chip">${esc(file.name)} <button class="icon-btn sm" type="button" data-action="remove-att" data-idx="${index}">×</button></span>`).join("")}
+    </div>` : "";
+
+  const sendOrStop = S.prompting
+    ? `<button class="send-circle stop" type="button" data-action="stop-prompt" title="Остановить генерацию">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      </button>`
+    : `<button class="send-circle" type="button" data-action="send-prompt" title="Отправить (Enter)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+      </button>`;
+
+  const permLabel = room.autoApprove
+    ? "Полный доступ"
+    : (room.permissionMode ? room.permissionMode : "С подтверждением");
+
+  return `
+    <div class="composer-wrap">
+      <div class="composer">
+        ${chipsHtml}
+        <textarea id="msg-box" rows="2" placeholder="Спросите что угодно… вложения, контекст и команды (Enter — отправить, Shift+Enter — перенос)" ${S.prompting ? "disabled" : ""}>${esc(S.promptText)}</textarea>
+        <div class="composer-bar">
+          <div class="composer-bar-left">
+            <button class="icon-btn" type="button" data-action="attach-files" title="Прикрепить файлы">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            </button>
+          </div>
+          <div class="composer-bar-right">
+            ${modelSelectHtml()}
+            ${sendOrStop}
+          </div>
+        </div>
+      </div>
+      <div class="composer-foot">
+        <div class="composer-foot-left">
+          ${room.cwd ? `
+            <span class="composer-cwd" title="${esc(room.cwd)}">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+              <span class="mono">${esc(room.cwd)}</span>
+            </span>` : ""}
+          <span class="muted" id="chat-token-estimate">${chatTokenEstimateHtml()}</span>
+        </div>
+        <div class="composer-foot-right">
+          ${room.cwd ? `<button class="btn tiny ghost" type="button" data-action="git-modal-open" title="Скрытые чекпоинты, Turn Diff, Worktrees и Pull Request">⑂ Чекпоинты & Git</button>` : ""}
+          <button class="btn tiny ghost" type="button" data-action="toggle-auto" title="Переключить автоподтверждение действий агента">
+            <span class="dot ${room.autoApprove ? "ok" : ""}"></span>
+            ${esc(permLabel)}
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function roomHtml(_hostId: string): string {
   const host = currentHost();
   const agent = host?.agents.find(item => item.id === S.chatAgentId);
   if (!S.room) {
-    let body = "";
+    let heroHtml = "";
     if (S.acpState === "connecting") {
-      body = `<div class="empty" style="margin:20px"><b>Подключаемся к агенту…</b>Устанавливаем ACP-канал через Relay.</div>`;
+      heroHtml = `
+        <div class="chat-hero">
+          <span class="spin" style="width:20px;height:20px;margin-bottom:12px"></span>
+          <h2>Подключаемся к ${esc(agent?.name || "агенту")}…</h2>
+          <p>Устанавливаем защищённый ACP-канал через Relay к компьютеру «${esc(host?.name || "")}».</p>
+        </div>`;
     } else if (S.acpState === "error" || S.acpState === "closed") {
-      body = `<div class="empty" style="margin:20px"><b>${S.acpState === "error" ? "Ошибка подключения" : "Соединение закрыто"}</b>${esc(S.acpError || "Проверьте, что компьютер в сети, и попробуйте снова.")}
-        <div style="margin-top:12px"><button class="btn small primary" type="button" data-action="reconnect-chat">Переподключить</button></div></div>`;
+      heroHtml = `
+        <div class="chat-hero">
+          <h2>${S.acpState === "error" ? "Не удалось подключиться" : "Соединение закрыто"}</h2>
+          <p>${esc(S.acpError || "Проверьте, что компьютер в сети, и переподключитесь.")}</p>
+          <div class="chat-hero-chips">
+            <button class="btn small primary" type="button" data-action="reconnect-chat">Переподключить</button>
+          </div>
+        </div>`;
     } else {
-      body = `<div class="empty" style="margin:20px"><b>Выберите чат слева</b>Или создайте новый чат, чтобы начать работать с агентом ${esc(agent?.name || "")}.</div>`;
+      const recentChips = S.chats.slice(0, 3).map(chat => `
+        <button class="btn small" type="button" data-action="open-chat" data-id="${esc(chat.id)}">
+          <span class="proj-badge">${esc(projectMonogram(chat.project || chat.cwd))}</span>
+          ${esc((chat.title || "Диалог").slice(0, 34))}
+        </button>`).join("");
+      heroHtml = `
+        <div class="chat-hero">
+          <h2>Что построим с ${esc(agent?.name || "агентом")}?</h2>
+          <p>Выберите существующий поток слева или откройте новый диалог в рабочей папке.</p>
+          <div class="chat-hero-chips">
+            <button class="btn small primary" type="button" data-action="new-chat-open" ${!host || !S.chatAgentId ? "disabled" : ""}>+ Новый чат</button>
+            ${recentChips}
+          </div>
+        </div>`;
     }
     return `<div class="chat-main">
-      <div class="chat-main-head">
-        <div class="title">${esc(agent?.name || "Чат")}</div>
-        ${agent ? `<span class="pill">${esc(agentKindLabel(agent.kind))}</span>` : ""}
-        ${quotaBadgeHtml()}
-      </div>
-      <div class="chat-messages" id="chat-messages">${S.chatError ? `<div class="error-box">${esc(S.chatError)}</div>` : ""}${body}</div>
+      ${S.chatError ? `<div class="chat-banners"><div class="error-box" style="margin-top:12px">${esc(S.chatError)}</div></div>` : ""}
+      <div class="chat-messages is-empty" id="chat-messages">${heroHtml}</div>
     </div>`;
   }
 
   const room = S.room;
-  const headerButtons = `
-    <button class="btn tiny" type="button" data-action="refresh-room" title="Обновить" ${S.roomLoading ? "disabled" : ""}>↻</button>
-    ${agent?.capabilities?.webUi ? `<button class="btn tiny" type="button" data-action="agent-webui" data-host="${esc(hostId)}" data-agent="${esc(S.chatAgentId)}">Web UI</button>` : ""}
-    <button class="btn tiny ${room.autoApprove ? "ok" : ""}" type="button" data-action="toggle-auto">${room.autoApprove ? "Авто вкл" : "Авто выкл"}</button>
-  `;
   const readOnly = room.readOnly
     ? `<div class="chat-notice">
         <span class="grow">${esc(room.notice || "Диалог доступен только для чтения — он открыт на другом устройстве.")}</span>
@@ -219,54 +358,28 @@ function roomHtml(hostId: string): string {
     : S.quota?.warning
       ? `<div class="chat-notice"><span class="grow">${esc(S.quota.warningMessage || "Использовано больше 85% лимита")}</span></div>`
       : "";
-  const messages = S.items.length
-    ? groupsHtml(S.items, 0)
-    : `<div class="empty"><b>Начало диалога</b>Напишите сообщение ниже${room.cwd ? ` · проект <span class="mono">${esc(room.cwd)}</span>` : ""}.</div>`;
 
-  const composer = room.readOnly ? "" : `
-    <div class="composer">
-      ${S.notes.map((note, index) => `
-        <div class="row">
-          <div class="note-chip"><span>${esc(note.replace(/\s+/g, " ").slice(0, 160))}</span></div>
-          <button class="icon-btn" type="button" data-action="remove-note" data-idx="${index}" title="Убрать цитату">×</button>
-        </div>`).join("")}
-      <div class="row">
-        ${modelSelectHtml()}
-        <button class="btn small" type="button" data-action="attach-files">+ Файл</button>
-        ${S.attachments.map((file, index) => file.isImage
-          ? `<span class="row" style="gap:3px;flex-wrap:nowrap">${attachmentPreview(file)}<button class="icon-btn" type="button" data-action="remove-att" data-idx="${index}">×</button></span>`
-          : `<span class="attach-chip">${esc(file.name)} <button class="icon-btn" type="button" data-action="remove-att" data-idx="${index}" style="font-size:13px">×</button></span>`).join("")}
-      </div>
-      <textarea id="msg-box" rows="2" placeholder="Сообщение агенту… (Enter — отправить, Shift+Enter — новая строка)" ${S.prompting ? "disabled" : ""}>${esc(S.promptText)}</textarea>
-      <div class="row between">
-        <span class="muted small" id="chat-token-estimate">${chatTokenEstimateHtml()}</span>
-        ${S.prompting
-          ? '<button class="btn small danger" type="button" data-action="stop-prompt">Остановить</button>'
-          : '<button class="btn small primary" type="button" data-action="send-prompt">Отправить (Enter)</button>'}
-      </div>
-    </div>`;
+  const banners = [
+    S.chatError ? `<div class="error-box" style="margin-top:10px;margin-bottom:0">${esc(S.chatError)}</div>` : "",
+    readOnly,
+    quotaWarning,
+    autoContinueHtml(),
+    approvalsHtml(),
+  ].filter(Boolean).join("");
+
+  const projName = projectBaseName(room.cwd) || room.title || "проекте";
+  const isEmpty = S.items.length === 0;
+  const messages = isEmpty
+    ? `<div class="chat-hero">
+        <h2>Что создадим в ${esc(projName)}?</h2>
+        <p>${esc(agent?.name || "Агент")} на компьютере «${esc(host?.name || "")}» готов к работе${S.roomLoading ? " · обновляем…" : ""}.</p>
+      </div>`
+    : `${S.roomLoading ? '<div class="muted small">Обновляем диалог…</div>' : ""}${groupsHtml(S.items, 0)}`;
 
   return `<div class="chat-main">
-    <div class="chat-main-head">
-      <button class="btn tiny" type="button" data-action="back-list" title="К списку чатов">‹</button>
-      <div class="title">${esc(room.title || "Чат")}</div>
-      <button class="btn tiny" type="button" data-action="rename-chat-open" data-id="${esc(room.sessionId)}" data-title="${esc(room.title || "")}" title="Переименовать чат">✎</button>
-      ${room.cwd ? `<span class="muted small mono" title="${esc(room.cwd)}" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(room.cwd)}</span><button class="btn tiny" type="button" data-action="rename-project-open" data-path="${esc(room.cwd)}" data-title="" title="Переименовать проект">✎</button>` : ""}
-      ${room.permissionMode ? `<span class="pill">${esc(room.permissionMode)}</span>` : ""}
-      ${quotaBadgeHtml()}
-      <span class="grow"></span>
-      ${headerButtons}
-    </div>
-    ${readOnly}
-    ${quotaWarning}
-    ${autoContinueHtml()}
-    ${approvalsHtml()}
-    <div class="chat-messages" id="chat-messages">
-      ${S.chatError ? `<div class="error-box">${esc(S.chatError)}</div>` : ""}
-      ${S.roomLoading ? '<div class="muted small">Обновляем диалог…</div>' : ""}
-      ${messages}
-    </div>
-    ${composer}
+    ${banners ? `<div class="chat-banners">${banners}</div>` : ""}
+    <div class="chat-messages ${isEmpty ? "is-empty" : ""}" id="chat-messages">${messages}</div>
+    ${composerHtml(room)}
   </div>`;
 }
 
@@ -293,42 +406,46 @@ function autoContinueHtml(): string {
 
 export function renderChatView(): string {
   if (!S.hosts.length) {
-    return '<div class="empty"><b>Нет компьютеров</b>Сначала добавьте компьютер на вкладке «Компьютеры».<div style="margin-top:14px"><button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button></div></div>';
+    return `<div style="padding:28px"><div class="empty"><b>Нет компьютеров</b>Сначала добавьте компьютер на вкладке «Компьютеры».<div style="margin-top:14px"><button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button></div></div></div>`;
   }
   const host = currentHost();
   const hostsOptions = S.hosts.map(item => (
-    `<option value="${esc(item.id)}" ${item.id === S.chatHostId ? "selected" : ""}>${esc(item.name)}${item.online ? "" : " (не в сети)"}</option>`
+    `<option value="${esc(item.id)}" ${item.id === S.chatHostId ? "selected" : ""}>${esc(item.name)}${item.online ? "" : " (офлайн)"}</option>`
   )).join("");
   const agents = chatAgentsOf(host);
   const agentOptions = agents.map(agent => (
-    `<option value="${esc(agent.id)}" ${agent.id === S.chatAgentId ? "selected" : ""}>${esc(agent.name)}${agent.status === "running" ? " · работает" : ""}</option>`
+    `<option value="${esc(agent.id)}" ${agent.id === S.chatAgentId ? "selected" : ""}>${esc(agent.name)}${agent.status === "running" ? " · активен" : ""}</option>`
   )).join("");
+
   const side = `
     <div class="chat-side">
       <div class="chat-side-head">
-        <div class="row">
+        <div class="chat-search-row">
+          <div class="chat-search-wrap">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="chat-search" type="search" placeholder="Поиск диалогов…" value="${esc(S.chatSearch)}" spellcheck="false" autocomplete="off">
+          </div>
+          <button class="icon-btn" type="button" data-action="refresh-chats" ${S.acpState === "open" ? "" : "disabled"} title="Обновить список чатов">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+          <button class="icon-btn" type="button" data-action="new-chat-open" ${!host || !S.chatAgentId ? "disabled" : ""} title="Новый чат">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+        </div>
+        <div class="chat-selectors">
           <select data-change="chat-host" title="Компьютер">${hostsOptions}</select>
-          <select data-change="chat-agent" title="Агент" ${agents.length ? "" : "disabled"}>${agentOptions || '<option value="">Нет чат-агентов</option>'}</select>
-        </div>
-        <div class="row">
-          <button class="btn small primary grow" type="button" data-action="new-chat-open" ${!host || !S.chatAgentId ? "disabled" : ""}>+ Новый чат</button>
-          <button class="btn small" type="button" data-action="refresh-chats" ${S.acpState === "open" ? "" : "disabled"} title="Обновить список чатов">↻</button>
-        </div>
-        <div class="row">
-          <span class="pill ${S.acpState === "open" ? "ok" : S.acpState === "connecting" ? "warn" : S.acpState === "error" ? "err" : ""}">
-            <span class="dot ${S.acpState === "open" ? "ok" : S.acpState === "error" ? "err" : ""}"></span>
-            ${S.acpState === "open" ? "Агент на связи" : S.acpState === "connecting" ? "Подключение…" : S.acpState === "error" ? "Ошибка связи" : S.acpState === "closed" ? "Соединение закрыто" : "Не подключён"}
-          </span>
+          <select data-change="chat-agent" title="Агент (харнес)" ${agents.length ? "" : "disabled"}>${agentOptions || '<option value="">Нет чат-агентов</option>'}</select>
         </div>
       </div>
       <div class="chat-side-list">
-        ${!agents.length && host ? '<div class="empty" style="padding:16px 10px"><b>Нет чат-агентов</b>На этом компьютере не найдены харнесы с поддержкой чата.</div>' : chatListHtml()}
+        ${!agents.length && host ? '<div class="empty" style="padding:16px 10px"><b>Нет чат-агентов</b>На этом компьютере не найдены харнесы с поддержкой чата.</div>' : chatListHtml(host?.name || "")}
       </div>
     </div>`;
+
   const main = !host
-    ? '<div class="empty"><b>Выберите компьютер</b>Список компьютеров пуст или не загружен.</div>'
+    ? '<div class="chat-main"><div class="chat-messages is-empty"><div class="empty" style="max-width:440px"><b>Выберите компьютер</b>Список компьютеров пуст или не загружен.</div></div></div>'
     : !agents.length
-      ? '<div class="empty"><b>Чат недоступен</b>На компьютере «' + esc(host.name) + '» нет агентов с поддержкой чата. Установите DeepSeek Harness, Antigravity, Codex, Claude Code, OpenCode или MultiTool и нажмите «Пересканить» на вкладке «Компьютеры».</div>'
+      ? '<div class="chat-main"><div class="chat-messages is-empty"><div class="empty" style="max-width:480px"><b>Чат недоступен</b>На компьютере «' + esc(host.name) + '» нет агентов с поддержкой чата. Установите DeepSeek Harness, Antigravity, Codex, Claude Code, OpenCode или MultiTool и нажмите «Пересканить» на вкладке «Компьютеры».</div></div></div>'
       : roomHtml(host.id);
   return `<div class="chat-layout">${side}${main}</div>`;
 }

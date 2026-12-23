@@ -59,6 +59,7 @@ function hostCard(host: HostSummary): string {
       <div class="agent-list">${agents}</div>
       <div class="host-actions">
         <button class="btn small" type="button" data-action="workspaces-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>Папки</button>
+        <button class="btn small" type="button" data-action="ports-modal-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>Порты</button>
         <button class="btn small" type="button" data-action="logs-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>Логи</button>
         <button class="btn small" type="button" data-action="rename-host-open" data-host="${esc(host.id)}">Имя</button>
         <button class="btn small" type="button" data-action="add-agent-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>+ Свой агент</button>

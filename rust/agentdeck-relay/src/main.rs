@@ -456,8 +456,16 @@ async fn host_port_close(State(state): State<Arc<AppState>>, headers: HeaderMap,
     host_cmd_proxy(state, headers, host_id, "ports.close", json!({ "port": port })).await
 }
 
+async fn host_worktree_list(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(host_id): AxumPath<String>, Json(body): Json<Value>) -> Response {
+    host_cmd_proxy(state, headers, host_id, "git.worktree.list", body).await
+}
+
 async fn host_worktree_create(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(host_id): AxumPath<String>, Json(body): Json<Value>) -> Response {
     host_cmd_proxy(state, headers, host_id, "git.worktree.create", body).await
+}
+
+async fn host_checkpoint_list(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(host_id): AxumPath<String>, Json(body): Json<Value>) -> Response {
+    host_cmd_proxy(state, headers, host_id, "git.checkpoint.list", body).await
 }
 
 async fn host_checkpoint_create(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(host_id): AxumPath<String>, Json(body): Json<Value>) -> Response {
@@ -482,6 +490,10 @@ async fn host_git_push(State(state): State<Arc<AppState>>, headers: HeaderMap, A
 
 async fn host_pr_create(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(host_id): AxumPath<String>, Json(body): Json<Value>) -> Response {
     host_cmd_proxy(state, headers, host_id, "git.pr.create", body).await
+}
+
+async fn host_pr_status(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(host_id): AxumPath<String>, Json(body): Json<Value>) -> Response {
+    host_cmd_proxy(state, headers, host_id, "git.pr.status", body).await
 }
 
 async fn host_pr_watch_start(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(host_id): AxumPath<String>, Json(body): Json<Value>) -> Response {
@@ -893,12 +905,15 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/hosts/{host_id}/ports/{port}/open", post(host_port_open))
         .route("/v1/hosts/{host_id}/ports/{port}", delete(host_port_close))
         .route("/v1/hosts/{host_id}/git/worktrees", post(host_worktree_create))
+        .route("/v1/hosts/{host_id}/git/worktrees/list", post(host_worktree_list))
         .route("/v1/hosts/{host_id}/git/checkpoints", post(host_checkpoint_create))
+        .route("/v1/hosts/{host_id}/git/checkpoints/list", post(host_checkpoint_list))
         .route("/v1/hosts/{host_id}/git/checkpoints/diff", post(host_checkpoint_diff))
         .route("/v1/hosts/{host_id}/git/checkpoints/rollback", post(host_checkpoint_rollback))
         .route("/v1/hosts/{host_id}/git/commit", post(host_git_commit))
         .route("/v1/hosts/{host_id}/git/push", post(host_git_push))
         .route("/v1/hosts/{host_id}/git/pr", post(host_pr_create))
+        .route("/v1/hosts/{host_id}/git/pr/status", post(host_pr_status))
         .route("/v1/hosts/{host_id}/git/pr/watches", get(host_pr_watch_list).post(host_pr_watch_start))
         .route("/v1/hosts/{host_id}/git/pr/watches/{watch_id}", delete(host_pr_watch_stop))
         .route("/v1/hosts/{host_id}/chats/handoff", post(host_chat_handoff))

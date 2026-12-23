@@ -1,12 +1,13 @@
 import type { ClientEvent } from "../shared.ts";
 import * as Auth from "./auth.ts";
 import * as Chat from "./chat.ts";
-import { renderChatView, updateChatTokenEstimate } from "./chat-view.ts";
+import { projectBaseName, projectMonogram, quotaBadgeHtml, renderChatView, updateChatTokenEstimate } from "./chat-view.ts";
+import * as Devtools from "./devtools.ts";
 import * as Hosts from "./hosts.ts";
 import { closeModal, renderModal } from "./modals.ts";
 import * as Rooms from "./rooms.ts";
 import { renderSettingsView } from "./settings.ts";
-import { api, esc, fmtDateTime, friendlyError, hooks, originLabel, S, showToast, type View } from "./state.ts";
+import { api, currentHost, esc, friendlyError, hooks, originLabel, S, showToast, type View } from "./state.ts";
 import * as Tasks from "./tasks.ts";
 
 const VIEW_META: Record<View, [string, string]> = {
@@ -55,12 +56,15 @@ function render(): void {
   const [title, subtitle] = VIEW_META[S.view];
   const onlineHosts = S.hosts.filter(host => host.online).length;
   const user = S.auth.user;
-  const navItems: Array<[View, string, string]> = [
-    ["hosts", "Компьютеры", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'],
-    ["chat", "Чаты", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>'],
-    ["tasks", "Задачи", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>'],
-    ["rooms", "Комнаты", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10 15h4"/></svg>'],
-    ["settings", "Настройки", '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.08-.08a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08A1.7 1.7 0 0 0 10 5.09V5a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08c.24.62.83 1.03 1.5 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>'],
+  const userInitial = ((user?.displayName || user?.email || "A").trim()[0] || "A").toUpperCase();
+  const roomInvCount = S.roomInvitations.length;
+
+  const navItems: Array<[View, string, string, string]> = [
+    ["chat", "Чаты", '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>', S.chats.length ? String(S.chats.length) : ""],
+    ["hosts", "Компьютеры", '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>', S.hosts.length ? `${onlineHosts}/${S.hosts.length}` : ""],
+    ["rooms", "Комнаты", '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10 15h4"/></svg>', roomInvCount ? `+${roomInvCount}` : (S.rooms.length ? String(S.rooms.length) : "")],
+    ["tasks", "Задачи", '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>', S.task?.status === "running" ? "●" : ""],
+    ["settings", "Настройки", '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.08-.08a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08A1.7 1.7 0 0 0 10 5.09V5a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08c.24.62.83 1.03 1.5 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg>', ""],
   ];
 
   let viewHtml = "";
@@ -70,42 +74,112 @@ function render(): void {
   else if (S.view === "rooms") viewHtml = S.roomDetail ? Rooms.roomDetailHtml() : Rooms.renderRoomsView();
   else viewHtml = renderSettingsView();
 
-  const topPill = S.view === "chat"
-    ? `<span class="pill ${S.acpState === "open" ? "ok" : S.acpState === "error" ? "err" : ""}"><span class="dot ${S.acpState === "open" ? "ok" : S.acpState === "error" ? "err" : ""}"></span>${S.acpState === "open" ? "ACP на связи" : S.acpState === "connecting" ? "Подключение…" : S.acpState === "error" ? "Ошибка ACP" : "ACP не подключён"}</span>`
-    : `<span class="pill"><span class="dot ${onlineHosts ? "ok" : ""}"></span>${onlineHosts} из ${S.hosts.length} в сети</span>`;
+  let breadcrumbsHtml = "";
+  let topActionsHtml = "";
+
+  if (S.view === "chat") {
+    const host = currentHost();
+    const agent = host?.agents.find(item => item.id === S.chatAgentId);
+    const room = S.room;
+    const acpDot = S.acpState === "open" ? "ok" : S.acpState === "connecting" ? "warn" : S.acpState === "error" ? "err" : "";
+    const acpText = S.acpState === "open" ? (agent?.name || "ACP") : S.acpState === "connecting" ? "Подключение…" : S.acpState === "error" ? "Ошибка ACP" : "Не подключён";
+    if (room) {
+      const proj = projectBaseName(room.cwd) || host?.name || "workspace";
+      breadcrumbsHtml = `
+        <span class="proj-badge">${esc(projectMonogram(proj))}</span>
+        <span class="crumb-muted" title="${esc(room.cwd || proj)}">${esc(proj)}</span>
+        ${room.cwd ? `<button class="icon-btn sm" type="button" data-action="rename-project-open" data-path="${esc(room.cwd)}" data-title="" title="Переименовать проект">✎</button>` : ""}
+        <span class="crumb-sep">/</span>
+        <span class="crumb-current">${esc(room.title || "Новый диалог")}</span>
+        <button class="icon-btn sm" type="button" data-action="rename-chat-open" data-id="${esc(room.sessionId)}" data-title="${esc(room.title || "")}" title="Переименовать чат">✎</button>`;
+      topActionsHtml = `
+        ${quotaBadgeHtml()}
+        <span class="pill ${S.acpState === "open" ? "ok" : S.acpState === "error" ? "err" : ""}"><span class="dot ${acpDot}"></span>${esc(acpText)}</span>
+        ${room.cwd ? `<button class="btn tiny" type="button" data-action="git-modal-open" title="Worktrees, скрытые чекпоинты, Turn Diff и PR">⑂ Git</button>` : ""}
+        <button class="btn tiny" type="button" data-action="handoff-modal-open" title="Передать сжатый контекст другому агенту">⇄ Handoff</button>
+        ${host ? `<button class="btn tiny" type="button" data-action="ports-modal-open" data-host="${esc(host.id)}" title="Локальные dev-порты">Порты</button>` : ""}
+        <button class="btn tiny" type="button" data-action="guest-modal-open" data-thread="${esc(room.sessionId)}" data-label="${esc(room.title || "Чат")}" title="Поделиться на 24ч с премодерацией">Гость 24ч</button>
+        ${agent?.capabilities?.webUi ? `<button class="btn tiny" type="button" data-action="agent-webui" data-host="${esc(host?.id || "")}" data-agent="${esc(S.chatAgentId)}">Web UI</button>` : ""}
+        <button class="icon-btn" type="button" data-action="refresh-room" title="Обновить диалог" ${S.roomLoading ? "disabled" : ""}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <button class="icon-btn" type="button" data-action="back-list" title="Закрыть поток">×</button>`;
+    } else {
+      const hostLabel = host?.name || "Чаты";
+      breadcrumbsHtml = `
+        <span class="proj-badge">${esc(projectMonogram(agent?.name || hostLabel))}</span>
+        <span class="crumb-muted">${esc(hostLabel)}</span>
+        <span class="crumb-sep">/</span>
+        <span class="crumb-current">${esc(agent?.name || "Выберите чат")}</span>`;
+      topActionsHtml = `
+        ${quotaBadgeHtml()}
+        <span class="pill ${S.acpState === "open" ? "ok" : S.acpState === "error" ? "err" : ""}"><span class="dot ${acpDot}"></span>${esc(acpText)}</span>
+        ${host ? `<button class="btn tiny" type="button" data-action="ports-modal-open" data-host="${esc(host.id)}" title="Локальные dev-порты">Порты</button>` : ""}`;
+    }
+  } else if (S.view === "rooms" && S.roomDetail?.room) {
+    const r = S.roomDetail.room;
+    breadcrumbsHtml = `
+      <button class="btn tiny ghost" type="button" data-action="room-back">← Комнаты</button>
+      <span class="crumb-sep">/</span>
+      <span class="proj-badge">${esc(projectMonogram(r.name))}</span>
+      <span class="crumb-current">${esc(r.name)}</span>
+      <span class="crumb-sub mono">${esc(projectBaseName(r.projectPath) || r.projectPath)}</span>`;
+    topActionsHtml = `
+      ${r.ownerId === S.auth.user?.id ? `<button class="btn tiny" type="button" data-action="guest-modal-open" data-room="${esc(r.id)}" data-label="${esc(r.name)}" title="Гостевая ссылка 24ч с премодерацией">Гость 24ч</button>` : ""}
+      <button class="btn tiny" type="button" data-action="room-space-refresh" data-room="${esc(r.id)}">↻ Обновить</button>
+      ${Rooms.canManageRoom(r) ? `<button class="btn tiny" type="button" data-action="room-rename-open" data-room="${esc(r.id)}" data-name="${esc(r.name)}">Настройки</button>` : ""}`;
+  } else {
+    breadcrumbsHtml = `
+      <span class="crumb-section">${esc(title)}</span>
+      <span class="crumb-sep">·</span>
+      <span class="crumb-sub">${esc(subtitle)}</span>`;
+    topActionsHtml = `<span class="pill"><span class="dot ${onlineHosts ? "ok" : ""}"></span>${onlineHosts} из ${S.hosts.length} в сети</span>`;
+  }
 
   app.innerHTML = `
     <div class="shell">
       <aside class="sidebar">
         <div class="brand">
           <span class="logo">
-            <svg viewBox="0 0 32 32" width="20" height="20"><circle cx="16" cy="9.5" r="2.8" fill="#fff"/><circle cx="9" cy="21.5" r="2.8" fill="#fff"/><circle cx="23" cy="21.5" r="2.8" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <svg viewBox="0 0 32 32" width="15" height="15"><circle cx="16" cy="9.5" r="2.8" fill="#fff"/><circle cx="9" cy="21.5" r="2.8" fill="#fff"/><circle cx="23" cy="21.5" r="2.8" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
           </span>
           <span>AgentDeck</span>
-        </div>
-        <div class="profile-card">
-          <b>${esc(user?.displayName || user?.email || "Аккаунт")}</b>
-          <small>${esc(user?.email || "")}</small>
-          <small>${esc(originLabel(S.auth.origin))}</small>
-          ${user?.role === "admin" ? '<span class="role">Администратор</span>' : ""}
+          <span class="ver">${esc(S.boot?.appVersion ? `v${S.boot.appVersion}` : "")}</span>
         </div>
         <nav class="nav">
-          ${navItems.map(([id, label, icon]) => `<button class="nav-item ${S.view === id ? "active" : ""}" type="button" data-action="nav" data-view="${id}">${icon}<span>${label}</span></button>`).join("")}
+          ${navItems.map(([id, label, icon, badge]) => `
+            <button class="nav-item ${S.view === id ? "active" : ""}" type="button" data-action="nav" data-view="${id}">
+              ${icon}
+              <span>${label}</span>
+              ${badge ? `<span class="nav-badge ${id === "rooms" && roomInvCount ? "accent" : ""}">${esc(badge)}</span>` : ""}
+            </button>`).join("")}
         </nav>
         <div class="sidebar-foot">
-          <button class="btn small" type="button" data-action="refresh-all" ${S.hostsLoading ? "disabled" : ""}>↻ Обновить данные</button>
-          <small>AgentDeck Desktop ${esc(S.boot?.appVersion || "")}</small>
+          <div class="profile-mini" title="${esc(user?.email || "")} · ${esc(originLabel(S.auth.origin))}">
+            <span class="profile-avatar">${esc(userInitial)}</span>
+            <div class="profile-meta">
+              <b>${esc(user?.displayName || user?.email || "Аккаунт")}</b>
+              <small>${esc(originLabel(S.auth.origin))}${user?.role === "admin" ? " · админ" : ""}</small>
+            </div>
+          </div>
+          <div class="sidebar-dock">
+            <span class="sidebar-dock-status">
+              <span class="dot ${onlineHosts ? "ok" : ""}"></span>
+              <span>${onlineHosts ? `В сети · ${onlineHosts}` : "Нет хостов"}</span>
+            </span>
+            <span class="sidebar-dock-actions">
+              <button class="icon-btn sm" type="button" data-action="open-pairing" title="Добавить компьютер">+</button>
+              <button class="icon-btn sm" type="button" data-action="refresh-all" ${S.hostsLoading ? "disabled" : ""} title="Обновить данные">↻</button>
+            </span>
+          </div>
         </div>
       </aside>
       <div class="content">
         <header class="topbar">
-          <div>
-            <h1>${title}</h1>
-            <p>${subtitle}</p>
-          </div>
-          <div class="top-actions">${topPill}</div>
+          <div class="breadcrumbs">${breadcrumbsHtml}</div>
+          <div class="top-actions">${topActionsHtml}</div>
         </header>
-        <div class="scroll-area" id="main-scroll">${viewHtml}</div>
+        <div class="scroll-area ${S.view === "chat" ? "flush" : ""}" id="main-scroll">${viewHtml}</div>
       </div>
     </div>`;
 
@@ -506,6 +580,98 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "task-open-history":
       await Tasks.openTaskHistory(dataset.id || "");
       break;
+
+    case "ports-modal-open":
+      Devtools.openPortsModal(dataset.host || S.chatHostId);
+      break;
+    case "ports-refresh":
+      await Devtools.refreshPortsModal();
+      break;
+    case "port-toggle":
+      await Devtools.toggleHostPort(Number(dataset.port), dataset.allow === "1");
+      break;
+    case "port-open-url":
+      if (dataset.url) await api.openExternal(dataset.url);
+      break;
+
+    case "git-modal-open":
+      Devtools.openGitModal((dataset.tab as any) || "checkpoints");
+      break;
+    case "git-tab":
+      Devtools.setGitModalTab((dataset.tab as any) || "checkpoints");
+      break;
+    case "git-refresh":
+      await Devtools.refreshGitModal();
+      break;
+    case "git-cp-create":
+      await Devtools.createCheckpointNow();
+      break;
+    case "git-cp-diff":
+      await Devtools.viewCheckpointDiff(dataset.oid || "");
+      break;
+    case "git-cp-rollback":
+      await Devtools.rollbackToCheckpoint(dataset.oid || "");
+      break;
+    case "git-wt-create":
+      await Devtools.createWorktreeNow();
+      break;
+    case "git-wt-chat":
+      await Devtools.openChatInWorktree(dataset.path || "");
+      break;
+    case "git-commit-run":
+      await Devtools.commitNow();
+      break;
+    case "git-push-run":
+      await Devtools.pushNow();
+      break;
+    case "git-pr-create":
+      await Devtools.createPrNow();
+      break;
+    case "git-pr-watch-start":
+      await Devtools.startPrWatchNow();
+      break;
+    case "git-pr-watch-stop":
+      await Devtools.stopPrWatchNow(dataset.id || "");
+      break;
+
+    case "handoff-modal-open":
+      Devtools.openHandoffModal();
+      break;
+    case "handoff-build":
+      await Devtools.generateHandoff(false);
+      break;
+    case "handoff-run-bg":
+      await Devtools.generateHandoff(true);
+      break;
+    case "handoff-open-chat":
+      Devtools.switchChatWithHandoff();
+      break;
+
+    case "guest-modal-open":
+      Devtools.openGuestModal({
+        roomId: dataset.room || undefined,
+        threadId: dataset.thread || undefined,
+        label: dataset.label || "",
+      });
+      break;
+    case "guest-refresh":
+      await Devtools.refreshGuestLinks();
+      break;
+    case "guest-create":
+      await Devtools.createGuestLinkNow();
+      break;
+    case "guest-select":
+      await Devtools.selectGuestLinkForModeration(dataset.id || "");
+      break;
+    case "guest-approve":
+      await Devtools.moderateGuestRequest(dataset.link || "", dataset.req || "", true);
+      break;
+    case "guest-dismiss":
+      await Devtools.moderateGuestRequest(dataset.link || "", dataset.req || "", false);
+      break;
+    case "guest-revoke":
+      await Devtools.revokeGuestLinkNow(dataset.id || "");
+      break;
   }
 }
 
@@ -541,6 +707,15 @@ function bindEvents(): void {
       const configId = target.dataset.configId || "";
       void Chat.changeModel(configId, value).catch(error => showToast(friendlyError(error), true));
     }
+    else if (change === "git-pr-draft") {
+      if (S.gitModal) S.gitModal.prDraft = (target as HTMLInputElement).checked;
+    }
+    else if (change === "git-watch-agent") {
+      if (S.gitModal) S.gitModal.watchAgentId = value;
+    }
+    else if (change === "handoff-to-agent") {
+      if (S.handoffModal) { S.handoffModal.toAgent = value; S.handoffModal.packet = null; renderModal(); }
+    }
   });
 
   document.addEventListener("input", event => {
@@ -551,13 +726,27 @@ function bindEvents(): void {
       case "auth-email": S.authEmail = value; break;
       case "auth-password": S.authPassword = value; break;
       case "auth-name": S.authDisplayName = value; break;
-      case "msg-box": S.promptText = value; updateChatTokenEstimate(); break;
+      case "chat-search": S.chatSearch = value; render(); break;
+      case "msg-box": {
+        S.promptText = value;
+        updateChatTokenEstimate();
+        const box = target as HTMLTextAreaElement;
+        box.style.height = "auto";
+        box.style.height = `${Math.min(180, Math.max(44, box.scrollHeight))}px`;
+        break;
+      }
       case "task-prompt": S.taskPrompt = value; Tasks.updateTaskEstimate(); break;
       case "task-cwd": S.taskCwd = value; break;
       case "ws-manual": if (S.workspacesModal) S.workspacesModal.manual = value; break;
       case "room-name": Rooms.setCreateRoomName(value); break;
       case "room-project": Rooms.setCreateRoomPath(value); break;
-      case "room-msg-input": if (S.roomDetail) S.roomDetail.messageDraft = value; break;
+      case "room-msg-input": {
+        if (S.roomDetail) S.roomDetail.messageDraft = value;
+        const box = target as HTMLTextAreaElement;
+        box.style.height = "auto";
+        box.style.height = `${Math.min(160, Math.max(42, box.scrollHeight))}px`;
+        break;
+      }
       case "room-invite-search": Rooms.setInviteQuery(value); break;
       case "room-invite-user": if (S.roomInviteModal) S.roomInviteModal.value = value; break;
       case "room-kb-title": if (S.roomKnowledgeModal) S.roomKnowledgeModal.title = value; break;
@@ -570,6 +759,17 @@ function bindEvents(): void {
       case "agent-args": if (S.addAgentModal) S.addAgentModal.args = value; break;
       case "agent-cwd": if (S.addAgentModal) S.addAgentModal.cwd = value; break;
       case "agent-kind": if (S.addAgentModal) S.addAgentModal.kind = value === "acp" ? "acp" : "exec"; break;
+      case "git-cp-label": if (S.gitModal) S.gitModal.checkpointLabel = value; break;
+      case "git-wt-name": if (S.gitModal) S.gitModal.worktreeName = value; break;
+      case "git-wt-base": if (S.gitModal) S.gitModal.worktreeBase = value; break;
+      case "git-commit-msg": if (S.gitModal) S.gitModal.commitMessage = value; break;
+      case "git-pr-title": if (S.gitModal) S.gitModal.prTitle = value; break;
+      case "git-pr-base": if (S.gitModal) S.gitModal.prBase = value; break;
+      case "git-pr-body": if (S.gitModal) S.gitModal.prBody = value; break;
+      case "handoff-cap": if (S.handoffModal) S.handoffModal.tokenCap = Math.max(1024, Math.min(64000, Number(value) || 16000)); break;
+      case "handoff-note": if (S.handoffModal) S.handoffModal.note = value; break;
+      case "guest-label": if (S.guestModal) S.guestModal.label = value; break;
+      case "guest-ttl": if (S.guestModal) S.guestModal.ttlHours = Math.max(1, Math.min(24, Number(value) || 24)); break;
     }
   });
 
@@ -589,7 +789,8 @@ function bindEvents(): void {
     const target = event.target as HTMLElement;
     if (event.key === "Escape") {
       if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.labelRenameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
-        || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal || S.roomKnowledgeModal || S.roomTeamModal) {
+        || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal || S.roomKnowledgeModal || S.roomTeamModal
+        || S.portsModal || S.gitModal || S.handoffModal || S.guestModal) {
         closeModal();
       }
       return;

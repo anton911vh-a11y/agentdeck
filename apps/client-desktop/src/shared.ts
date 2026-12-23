@@ -175,6 +175,102 @@ export type ClientEvent =
   | { type: "room-event"; roomId: string; event: Record<string, unknown> }
   | { type: "session-expired" };
 
+export interface ListeningPort {
+  port: number;
+  process: string;
+  pid?: number | null;
+  address: string;
+  previewUrl: string;
+  allowed: boolean;
+}
+
+export interface HostPortsResult {
+  ports: ListeningPort[];
+  allowedPorts: number[];
+}
+
+export interface WorktreeInfo {
+  path: string;
+  branch?: string;
+  head?: string;
+}
+
+export interface CheckpointInfo {
+  sessionId?: string;
+  seq: number;
+  oid: string;
+  treeOid?: string;
+  refName: string;
+  label: string;
+  createdAt?: number;
+}
+
+export interface CheckpointDiffResult {
+  fromOid: string;
+  toOid?: string | null;
+  stat: string;
+  diff: string;
+  truncated?: boolean;
+}
+
+export interface PrEvaluationInfo {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  mergeState: string;
+  reviewDecision: string;
+  failingChecks: string[];
+  pendingChecks: string[];
+  passingChecks: number;
+  terminal: boolean;
+  wakeReason?: string | null;
+}
+
+export interface PrWatchInfo {
+  id: string;
+  cwd: string;
+  agentId: string;
+  pr?: string | null;
+  active: boolean;
+  wakesCount: number;
+  consecutiveFailures: number;
+  lastError?: string | null;
+  lastEval?: PrEvaluationInfo | null;
+}
+
+export interface HandoffPacket {
+  fromAgent: string;
+  toAgent: string;
+  handoffPrompt: string;
+  includedTurns: number;
+  omittedTurns: number;
+  estimatedTokens: number;
+  tokenCap: number;
+  taskId?: string;
+}
+
+export interface GuestLinkInfo {
+  id: string;
+  token?: string;
+  url?: string;
+  label: string;
+  roomId?: string | null;
+  threadId?: string | null;
+  createdAtMs?: number;
+  expiresAtMs: number;
+  active?: boolean;
+  revoked?: boolean;
+  pendingCount?: number;
+}
+
+export interface GuestPendingRequest {
+  id: string;
+  authorName: string;
+  text: string;
+  createdAtMs: number;
+}
+
 export interface DesktopBridge {
   bootstrap(): Promise<BootstrapData>;
   serverHealth(origin: string): Promise<HealthInfo>;
@@ -242,4 +338,41 @@ export interface DesktopBridge {
   copyText(text: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   onEvent(callback: (event: ClientEvent) => void): () => void;
+
+  listHostPorts(hostId: string): Promise<HostPortsResult>;
+  openHostPort(hostId: string, port: number): Promise<Record<string, unknown>>;
+  closeHostPort(hostId: string, port: number): Promise<Record<string, unknown>>;
+
+  listWorktrees(hostId: string, cwd: string): Promise<{ worktrees: WorktreeInfo[] }>;
+  createWorktree(hostId: string, input: { cwd: string; name: string; baseBranch?: string }): Promise<Record<string, unknown>>;
+
+  listCheckpoints(hostId: string, cwd: string, sessionId: string): Promise<{ checkpoints: CheckpointInfo[] }>;
+  createCheckpoint(hostId: string, input: { cwd: string; sessionId: string; label?: string }): Promise<CheckpointInfo>;
+  diffCheckpoint(hostId: string, input: { cwd: string; fromOid: string; toOid?: string }): Promise<CheckpointDiffResult>;
+  rollbackCheckpoint(hostId: string, input: { cwd: string; sessionId: string; targetOid: string }): Promise<Record<string, unknown>>;
+
+  gitCommit(hostId: string, input: { cwd: string; message: string; addAll?: boolean }): Promise<Record<string, unknown>>;
+  gitPush(hostId: string, input: { cwd: string; remote?: string; branch?: string; setUpstream?: boolean }): Promise<Record<string, unknown>>;
+  createPullRequest(hostId: string, input: { cwd: string; title: string; body?: string; base?: string; draft?: boolean }): Promise<Record<string, unknown>>;
+  getPrStatus(hostId: string, input: { cwd: string; pr?: string }): Promise<PrEvaluationInfo>;
+  listPrWatches(hostId: string): Promise<{ watches: PrWatchInfo[] }>;
+  startPrWatch(hostId: string, input: { cwd: string; agentId: string; pr?: string; intervalSecs?: number }): Promise<Record<string, unknown>>;
+  stopPrWatch(hostId: string, watchId: string): Promise<Record<string, unknown>>;
+
+  handoffChat(hostId: string, input: {
+    fromAgent: string;
+    toAgent: string;
+    messages: Array<Record<string, unknown>>;
+    tokenCap?: number;
+    note?: string;
+    cwd?: string;
+    run?: boolean;
+  }): Promise<HandoffPacket>;
+
+  listGuestLinks(): Promise<{ links: GuestLinkInfo[] }>;
+  createGuestLink(input: { roomId?: string; threadId?: string; label?: string; ttlHours?: number }): Promise<GuestLinkInfo>;
+  revokeGuestLink(linkId: string): Promise<Record<string, unknown>>;
+  listGuestRequests(linkId: string): Promise<{ linkId: string; requests: GuestPendingRequest[] }>;
+  approveGuestRequest(linkId: string, reqId: string): Promise<Record<string, unknown>>;
+  dismissGuestRequest(linkId: string, reqId: string): Promise<Record<string, unknown>>;
 }

@@ -408,6 +408,131 @@ function registerIpc(): void {
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Некорректная ссылка");
     await shell.openExternal(url.toString());
   });
+
+  ipcMain.handle("hosts:portsList", (_event, hostId: unknown) =>
+    client.listHostPorts(String(hostId ?? "")));
+  ipcMain.handle("hosts:portOpen", (_event, hostId: unknown, port: unknown) =>
+    client.openHostPort(String(hostId ?? ""), Number(port ?? 0)));
+  ipcMain.handle("hosts:portClose", (_event, hostId: unknown, port: unknown) =>
+    client.closeHostPort(String(hostId ?? ""), Number(port ?? 0)));
+
+  ipcMain.handle("hosts:worktreeList", (_event, hostId: unknown, cwd: unknown) =>
+    client.listWorktrees(String(hostId ?? ""), String(cwd ?? "")));
+  ipcMain.handle("hosts:worktreeCreate", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.createWorktree(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      name: String(v.name ?? ""),
+      ...(typeof v.baseBranch === "string" && v.baseBranch ? { baseBranch: v.baseBranch } : {}),
+    });
+  });
+
+  ipcMain.handle("hosts:checkpointList", (_event, hostId: unknown, cwd: unknown, sessionId: unknown) =>
+    client.listCheckpoints(String(hostId ?? ""), String(cwd ?? ""), String(sessionId ?? "default")));
+  ipcMain.handle("hosts:checkpointCreate", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.createCheckpoint(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      sessionId: String(v.sessionId ?? "default"),
+      ...(typeof v.label === "string" && v.label ? { label: v.label } : {}),
+    });
+  });
+  ipcMain.handle("hosts:checkpointDiff", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.diffCheckpoint(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      fromOid: String(v.fromOid ?? ""),
+      ...(typeof v.toOid === "string" && v.toOid ? { toOid: v.toOid } : {}),
+    });
+  });
+  ipcMain.handle("hosts:checkpointRollback", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.rollbackCheckpoint(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      sessionId: String(v.sessionId ?? "default"),
+      targetOid: String(v.targetOid ?? ""),
+    });
+  });
+
+  ipcMain.handle("hosts:gitCommit", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.gitCommit(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      message: String(v.message ?? ""),
+      addAll: v.addAll !== false,
+    });
+  });
+  ipcMain.handle("hosts:gitPush", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.gitPush(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      ...(typeof v.remote === "string" && v.remote ? { remote: v.remote } : {}),
+      ...(typeof v.branch === "string" && v.branch ? { branch: v.branch } : {}),
+      setUpstream: v.setUpstream === true,
+    });
+  });
+  ipcMain.handle("hosts:prCreate", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.createPullRequest(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      title: String(v.title ?? ""),
+      ...(typeof v.body === "string" && v.body ? { body: v.body } : {}),
+      ...(typeof v.base === "string" && v.base ? { base: v.base } : {}),
+      draft: v.draft === true,
+    });
+  });
+  ipcMain.handle("hosts:prStatus", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.getPrStatus(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      ...(typeof v.pr === "string" && v.pr ? { pr: v.pr } : {}),
+    });
+  });
+  ipcMain.handle("hosts:prWatchList", (_event, hostId: unknown) =>
+    client.listPrWatches(String(hostId ?? "")));
+  ipcMain.handle("hosts:prWatchStart", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.startPrWatch(String(hostId ?? ""), {
+      cwd: String(v.cwd ?? ""),
+      agentId: String(v.agentId ?? ""),
+      ...(typeof v.pr === "string" && v.pr ? { pr: v.pr } : {}),
+      ...(typeof v.intervalSecs === "number" ? { intervalSecs: v.intervalSecs } : {}),
+    });
+  });
+  ipcMain.handle("hosts:prWatchStop", (_event, hostId: unknown, watchId: unknown) =>
+    client.stopPrWatch(String(hostId ?? ""), String(watchId ?? "")));
+
+  ipcMain.handle("hosts:chatHandoff", (_event, hostId: unknown, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.handoffChat(String(hostId ?? ""), {
+      fromAgent: String(v.fromAgent ?? ""),
+      toAgent: String(v.toAgent ?? ""),
+      messages: Array.isArray(v.messages) ? v.messages as Array<Record<string, unknown>> : [],
+      ...(typeof v.tokenCap === "number" ? { tokenCap: v.tokenCap } : {}),
+      ...(typeof v.note === "string" && v.note ? { note: v.note } : {}),
+      ...(typeof v.cwd === "string" && v.cwd ? { cwd: v.cwd } : {}),
+      run: v.run === true,
+    });
+  });
+
+  ipcMain.handle("guest:list", () => client.listGuestLinks());
+  ipcMain.handle("guest:create", (_event, input: unknown) => {
+    const v = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    return client.createGuestLink({
+      ...(typeof v.roomId === "string" && v.roomId ? { roomId: v.roomId } : {}),
+      ...(typeof v.threadId === "string" && v.threadId ? { threadId: v.threadId } : {}),
+      ...(typeof v.label === "string" && v.label ? { label: v.label } : {}),
+      ...(typeof v.ttlHours === "number" ? { ttlHours: v.ttlHours } : {}),
+    });
+  });
+  ipcMain.handle("guest:revoke", (_event, linkId: unknown) =>
+    client.revokeGuestLink(String(linkId ?? "")));
+  ipcMain.handle("guest:requests", (_event, linkId: unknown) =>
+    client.listGuestRequests(String(linkId ?? "")));
+  ipcMain.handle("guest:approve", (_event, linkId: unknown, reqId: unknown) =>
+    client.approveGuestRequest(String(linkId ?? ""), String(reqId ?? "")));
+  ipcMain.handle("guest:dismiss", (_event, linkId: unknown, reqId: unknown) =>
+    client.dismissGuestRequest(String(linkId ?? ""), String(reqId ?? "")));
 }
 
 const gotLock = app.requestSingleInstanceLock();

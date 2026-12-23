@@ -41,6 +41,10 @@ export function resetClientData(): void {
   S.deleteAgentModal = null;
   S.newChatModal = null;
   S.addAgentModal = null;
+  S.portsModal = null;
+  S.gitModal = null;
+  S.handoffModal = null;
+  S.guestModal = null;
 }
 
 export function applyAuthState(next: AuthState): void {

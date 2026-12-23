@@ -24,6 +24,7 @@ export function renderSettingsView(): string {
           <p>Подключение к Relay-серверу и сохранённые профили.</p>
         </div>
         <div class="row">
+          <button class="btn small" type="button" data-action="guest-modal-open">Гостевые ссылки (24ч)</button>
           <button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button>
           <button class="btn small danger" type="button" data-action="logout">Выйти</button>
         </div>

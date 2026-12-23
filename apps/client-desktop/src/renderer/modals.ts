@@ -1,4 +1,5 @@
 import { esc, fmtDateTime, S } from "./state.ts";
+import { gitModalHtml, guestModalHtml, handoffModalHtml, portsModalHtml } from "./devtools.ts";
 import {
   createRoomModalHtml, roomInviteModalHtml, roomKnowledgeModalHtml, roomRenameModalHtml, roomTaskModalHtml, roomTeamModalHtml,
 } from "./rooms.ts";
@@ -316,6 +317,10 @@ export function renderModal(): void {
   else if (S.roomRenameModal) html = roomRenameModalHtml();
   else if (S.roomKnowledgeModal) html = roomKnowledgeModalHtml();
   else if (S.roomTeamModal) html = roomTeamModalHtml();
+  else if (S.portsModal) html = portsModalHtml();
+  else if (S.gitModal) html = gitModalHtml();
+  else if (S.handoffModal) html = handoffModalHtml();
+  else if (S.guestModal) html = guestModalHtml();
   root.innerHTML = html;
 }
 
@@ -335,5 +340,9 @@ export function closeModal(): void {
   S.roomRenameModal = null;
   S.roomKnowledgeModal = null;
   S.roomTeamModal = null;
+  S.portsModal = null;
+  S.gitModal = null;
+  S.handoffModal = null;
+  S.guestModal = null;
   renderModal();
 }

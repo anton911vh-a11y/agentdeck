@@ -1,7 +1,8 @@
 import type {
   AdminUserSummary, AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
-  DesktopBridge, HealthInfo, HostLogs, HostSummary, PairingInfo, Room, RoomEvent, RoomInvitationView,
-  RoomMessage, RoomTeam, RoomTeamActor, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult,
+  CheckpointDiffResult, CheckpointInfo, DesktopBridge, GuestLinkInfo, GuestPendingRequest, HandoffPacket, HealthInfo,
+  HostLogs, HostSummary, ListeningPort, PairingInfo, PrEvaluationInfo, PrWatchInfo, Room, RoomEvent, RoomInvitationView,
+  RoomMessage, RoomTeam, RoomTeamActor, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult, WorktreeInfo,
 } from "../shared.ts";
 
 declare global {
@@ -233,6 +234,75 @@ export interface LabelRenameModalState {
   error: string;
 }
 
+export interface PortsModalState {
+  hostId: string;
+  hostName: string;
+  ports: ListeningPort[];
+  allowedPorts: number[];
+  loading: boolean;
+  busyPort: number | null;
+  error: string;
+}
+
+export type GitModalTab = "checkpoints" | "worktrees" | "pr";
+
+export interface GitModalState {
+  hostId: string;
+  hostName: string;
+  cwd: string;
+  sessionId: string;
+  agentId: string;
+  tab: GitModalTab;
+  loading: boolean;
+  busy: boolean;
+  error: string;
+  notice: string;
+
+  checkpointLabel: string;
+  checkpoints: CheckpointInfo[];
+  diff: CheckpointDiffResult | null;
+
+  worktrees: WorktreeInfo[];
+  worktreeName: string;
+  worktreeBase: string;
+
+  commitMessage: string;
+  prTitle: string;
+  prBody: string;
+  prBase: string;
+  prDraft: boolean;
+  prStatus: PrEvaluationInfo | null;
+  prWatches: PrWatchInfo[];
+  watchAgentId: string;
+}
+
+export interface HandoffModalState {
+  hostId: string;
+  hostName: string;
+  cwd: string;
+  fromAgent: string;
+  toAgent: string;
+  tokenCap: number;
+  note: string;
+  busy: boolean;
+  error: string;
+  packet: HandoffPacket | null;
+}
+
+export interface GuestModalState {
+  roomId?: string;
+  threadId?: string;
+  label: string;
+  ttlHours: number;
+  createdUrl: string;
+  links: GuestLinkInfo[];
+  selectedLinkId: string;
+  requests: GuestPendingRequest[];
+  loading: boolean;
+  busy: boolean;
+  error: string;
+}
+
 export interface State {
   boot: BootstrapData | null;
   auth: AuthState | null;
@@ -257,6 +327,7 @@ export interface State {
 
   chatHostId: string;
   chatAgentId: string;
+  chatSearch: string;
   chats: ChatSummary[];
   chatsLoading: boolean;
   room: RoomState | null;
@@ -309,6 +380,10 @@ export interface State {
   newChatModal: NewChatModalState | null;
   addAgentModal: AddAgentModalState | null;
   labelRenameModal: LabelRenameModalState | null;
+  portsModal: PortsModalState | null;
+  gitModal: GitModalState | null;
+  handoffModal: HandoffModalState | null;
+  guestModal: GuestModalState | null;
 }
 
 export const S: State = {
@@ -335,6 +410,7 @@ export const S: State = {
 
   chatHostId: "",
   chatAgentId: "",
+  chatSearch: "",
   chats: [],
   chatsLoading: false,
   room: null,
@@ -387,6 +463,10 @@ export const S: State = {
   newChatModal: null,
   addAgentModal: null,
   labelRenameModal: null,
+  portsModal: null,
+  gitModal: null,
+  handoffModal: null,
+  guestModal: null,
 };
 
 export const hooks = {

@@ -102,6 +102,58 @@ const bridge: DesktopBridge = {
     ipcRenderer.on("client:event", listener);
     return () => ipcRenderer.removeListener("client:event", listener);
   },
+
+  listHostPorts: (hostId: string) =>
+    ipcRenderer.invoke("hosts:portsList", hostId) as Promise<import("./shared.ts").HostPortsResult>,
+  openHostPort: (hostId: string, port: number) =>
+    ipcRenderer.invoke("hosts:portOpen", hostId, port) as Promise<Record<string, unknown>>,
+  closeHostPort: (hostId: string, port: number) =>
+    ipcRenderer.invoke("hosts:portClose", hostId, port) as Promise<Record<string, unknown>>,
+
+  listWorktrees: (hostId: string, cwd: string) =>
+    ipcRenderer.invoke("hosts:worktreeList", hostId, cwd) as Promise<{ worktrees: import("./shared.ts").WorktreeInfo[] }>,
+  createWorktree: (hostId: string, input: { cwd: string; name: string; baseBranch?: string }) =>
+    ipcRenderer.invoke("hosts:worktreeCreate", hostId, input) as Promise<Record<string, unknown>>,
+
+  listCheckpoints: (hostId: string, cwd: string, sessionId: string) =>
+    ipcRenderer.invoke("hosts:checkpointList", hostId, cwd, sessionId) as Promise<{ checkpoints: import("./shared.ts").CheckpointInfo[] }>,
+  createCheckpoint: (hostId: string, input: { cwd: string; sessionId: string; label?: string }) =>
+    ipcRenderer.invoke("hosts:checkpointCreate", hostId, input) as Promise<import("./shared.ts").CheckpointInfo>,
+  diffCheckpoint: (hostId: string, input: { cwd: string; fromOid: string; toOid?: string }) =>
+    ipcRenderer.invoke("hosts:checkpointDiff", hostId, input) as Promise<import("./shared.ts").CheckpointDiffResult>,
+  rollbackCheckpoint: (hostId: string, input: { cwd: string; sessionId: string; targetOid: string }) =>
+    ipcRenderer.invoke("hosts:checkpointRollback", hostId, input) as Promise<Record<string, unknown>>,
+
+  gitCommit: (hostId: string, input: { cwd: string; message: string; addAll?: boolean }) =>
+    ipcRenderer.invoke("hosts:gitCommit", hostId, input) as Promise<Record<string, unknown>>,
+  gitPush: (hostId: string, input: { cwd: string; remote?: string; branch?: string; setUpstream?: boolean }) =>
+    ipcRenderer.invoke("hosts:gitPush", hostId, input) as Promise<Record<string, unknown>>,
+  createPullRequest: (hostId: string, input: { cwd: string; title: string; body?: string; base?: string; draft?: boolean }) =>
+    ipcRenderer.invoke("hosts:prCreate", hostId, input) as Promise<Record<string, unknown>>,
+  getPrStatus: (hostId: string, input: { cwd: string; pr?: string }) =>
+    ipcRenderer.invoke("hosts:prStatus", hostId, input) as Promise<import("./shared.ts").PrEvaluationInfo>,
+  listPrWatches: (hostId: string) =>
+    ipcRenderer.invoke("hosts:prWatchList", hostId) as Promise<{ watches: import("./shared.ts").PrWatchInfo[] }>,
+  startPrWatch: (hostId: string, input: { cwd: string; agentId: string; pr?: string; intervalSecs?: number }) =>
+    ipcRenderer.invoke("hosts:prWatchStart", hostId, input) as Promise<Record<string, unknown>>,
+  stopPrWatch: (hostId: string, watchId: string) =>
+    ipcRenderer.invoke("hosts:prWatchStop", hostId, watchId) as Promise<Record<string, unknown>>,
+
+  handoffChat: (hostId: string, input) =>
+    ipcRenderer.invoke("hosts:chatHandoff", hostId, input) as Promise<import("./shared.ts").HandoffPacket>,
+
+  listGuestLinks: () =>
+    ipcRenderer.invoke("guest:list") as Promise<{ links: import("./shared.ts").GuestLinkInfo[] }>,
+  createGuestLink: input =>
+    ipcRenderer.invoke("guest:create", input) as Promise<import("./shared.ts").GuestLinkInfo>,
+  revokeGuestLink: (linkId: string) =>
+    ipcRenderer.invoke("guest:revoke", linkId) as Promise<Record<string, unknown>>,
+  listGuestRequests: (linkId: string) =>
+    ipcRenderer.invoke("guest:requests", linkId) as Promise<{ linkId: string; requests: import("./shared.ts").GuestPendingRequest[] }>,
+  approveGuestRequest: (linkId: string, reqId: string) =>
+    ipcRenderer.invoke("guest:approve", linkId, reqId) as Promise<Record<string, unknown>>,
+  dismissGuestRequest: (linkId: string, reqId: string) =>
+    ipcRenderer.invoke("guest:dismiss", linkId, reqId) as Promise<Record<string, unknown>>,
 };
 
 contextBridge.exposeInMainWorld("agentdeck", bridge);

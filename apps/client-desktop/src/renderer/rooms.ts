@@ -671,16 +671,19 @@ export function roomDetailHtml(): string {
           if (task && msg.taskId) shownTaskIds.add(msg.taskId);
           const taskBadge = msg.taskId ? ` <span class="pill">${esc(msg.taskId)}</span>` : "";
           return `
-            <div class="card" style="padding:10px 12px">
+            <div class="room-msg ${msg.kind === "agent" ? "is-agent" : ""}">
               <div class="row between" style="margin-bottom:4px">
-                <div class="row" style="gap:6px"><b>${esc(msg.authorName)}</b>${badge}${taskBadge}</div>
-                <span class="muted small">${esc(fmtDateTime(new Date(msg.createdAt).toISOString()))}</span>
+                <div class="row" style="gap:6px"><b style="font-size:13px">${esc(msg.authorName)}</b>${badge}${taskBadge}</div>
+                <span class="faint small">${esc(fmtDateTime(new Date(msg.createdAt).toISOString()))}</span>
               </div>
-              <div style="white-space:pre-wrap;word-break:break-word">${renderMarkdown(msg.text)}</div>
+              <div class="room-prose" style="white-space:pre-wrap;word-break:break-word;line-height:1.56">${renderMarkdown(msg.text)}</div>
               ${task ? renderInlineTask(task) : ""}
             </div>`;
         }).join("")
-      : '<div class="muted small">Напишите команду в поле ниже: используйте <code>@лидер</code> или имя агента (например <code>@codex</code>), чтобы запустить работу прямо из чата.</div>';
+      : `<div class="chat-hero" style="margin:auto">
+          <h2 style="font-size:20px">Командный чат «${esc(room.name)}»</h2>
+          <p>Упомяните <code>@лидер</code> или имя агента (например <code>@codex</code>), чтобы поставить задачу прямо из диалога.</p>
+        </div>`;
     const activeTasks = allTasks.filter(t => !t.parentId && t.status === "in_progress" && !shownTaskIds.has(String(t.id ?? "")));
     const activeHtml = activeTasks.length
       ? `<div style="margin-top:8px"><div class="muted small" style="margin-bottom:4px">Выполняется сейчас</div>${activeTasks.map(renderInlineTask).join("")}</div>`
@@ -695,18 +698,28 @@ export function roomDetailHtml(): string {
          ...agentChips.map(id => `<button class="btn tiny" type="button" data-action="room-msg-chip" data-mention="@${esc(id)}">@${esc(id)}</button>`)].join("")
       : "";
     body = `
-      <div style="display:flex;flex-direction:column;height:calc(100vh - 270px);min-height:360px;gap:10px">
-        <div class="stack" style="flex:1;overflow:auto;padding-right:4px">${msgs}${activeHtml}</div>
-        <div class="card" style="padding:10px 12px;flex-shrink:0">
-          ${canManage ? `
-            <div class="row between" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
-              <div class="row" style="gap:6px;flex-wrap:wrap">${mentionChips}</div>
-              <button class="btn tiny ${d.triggerLeader ? "primary" : ""}" type="button" data-action="room-msg-toggle-command">${d.triggerLeader ? "Режим: команда агентам" : "Режим: сообщение"}</button>
-            </div>` : ""}
-          <textarea id="room-msg-input" rows="2" placeholder="${d.triggerLeader ? "Опишите команду для агентов… (Enter — отправить, Shift+Enter — перенос)" : "Сообщение или команда (@лидер, @агент)… (Enter — отправить)"}" spellcheck="false">${esc(d.messageDraft)}</textarea>
-          <div class="row between" style="margin-top:8px">
-            <span class="muted small">${canManage ? "Команды выполняются прямо из чата — без создания задач вручную" : "Участник: сообщения видны всей комнате"}</span>
-            <button class="btn small primary" type="button" data-action="room-msg-send" data-room="${esc(room.id)}" ${d.sending ? "disabled" : ""}>${d.sending ? "Отправка…" : d.triggerLeader ? "Выполнить" : "Отправить"}</button>
+      <div class="room-chat-wrap">
+        <div class="room-chat-stream">${msgs}${activeHtml}</div>
+        <div>
+          <div class="composer" style="max-width:100%">
+            <textarea id="room-msg-input" rows="2" placeholder="${d.triggerLeader ? "Опишите команду для агентов… (Enter — отправить, Shift+Enter — перенос)" : "Сообщение или команда (@лидер, @агент)… (Enter — отправить)"}" spellcheck="false">${esc(d.messageDraft)}</textarea>
+            <div class="composer-bar">
+              <div class="composer-bar-left">
+                ${mentionChips}
+              </div>
+              <div class="composer-bar-right">
+                ${canManage ? `<button class="btn tiny ${d.triggerLeader ? "primary" : "ghost"}" type="button" data-action="room-msg-toggle-command">${d.triggerLeader ? "⚡ Команда агентам" : "Обычное сообщение"}</button>` : ""}
+                <button class="send-circle" type="button" data-action="room-msg-send" data-room="${esc(room.id)}" ${d.sending ? "disabled" : ""} title="${d.triggerLeader ? "Выполнить команду" : "Отправить"}">
+                  ${d.sending
+                    ? '<span class="spin" style="width:12px;height:12px"></span>'
+                    : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>'}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="composer-foot" style="max-width:100%">
+            <span class="composer-cwd mono" title="${esc(room.projectPath)}">${esc(room.projectPath)}</span>
+            <span>${canManage ? "Команды с @ выполняются агентами комнаты напрямую из чата" : "Сообщения видны всем участникам комнаты"}</span>
           </div>
         </div>
       </div>`;
@@ -781,28 +794,14 @@ export function roomDetailHtml(): string {
       </div>`;
   }
   return `
-    <div class="row between" style="margin:14px 0">
-      <button class="btn tiny" type="button" data-action="room-back">← Назад к комнатам</button>
+    <div class="row between" style="margin-bottom:12px">
+      <div class="tabs" style="margin:0;flex-wrap:wrap">
+        ${tabs.map(([id, label]) => `<button type="button" class="${d.tab === id ? "active" : ""}" data-action="room-tab" data-tab="${id}">${esc(label)}</button>`).join("")}
+      </div>
       <div class="row">
-        <button class="btn tiny" type="button" data-action="room-space-refresh" data-room="${esc(room.id)}">Обновить</button>
-        ${canManage ? `<button class="btn tiny" type="button" data-action="room-rename-open" data-room="${esc(room.id)}" data-name="${esc(room.name)}">Настройки</button>` : ""}
+        <span class="pill ${room.team?.mode === "auto" ? "blue" : ""}">${esc(room.team?.mode === "auto" ? "Команда: Авто" : "Команда: Ручной")}</span>
+        <span class="muted small">${plural(room.members?.length ?? 0, "участник", "участника", "участников")}${host ? ` · ${esc(host.name)}` : ""}</span>
       </div>
-    </div>
-    <div class="host-card" style="margin-bottom:14px">
-      <div class="host-head">
-        <div class="host-icon"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16"/></svg></div>
-        <div class="grow">
-          <div class="row" style="gap:7px">
-            <div class="host-title">${esc(room.name)}</div>
-            <span class="pill ${room.team?.mode === "auto" ? "blue" : ""}">${esc(room.team?.mode === "auto" ? "Авто" : "Ручной")}</span>
-          </div>
-          <div class="host-meta">${plural(room.members?.length ?? 0, "участник", "участника", "участников")}${host ? ` · компьютер ${esc(host.name)}` : ""}</div>
-          <div class="host-meta mono">${esc(room.projectPath)}</div>
-        </div>
-      </div>
-    </div>
-    <div class="tabs" style="margin-bottom:14px;flex-wrap:wrap">
-      ${tabs.map(([id, label]) => `<button type="button" class="${d.tab === id ? "active" : ""}" data-action="room-tab" data-tab="${id}">${esc(label)}</button>`).join("")}
     </div>
     ${errBox}
     ${body}`;
